@@ -1,108 +1,97 @@
-🎙️ Vocalic
-Real-Time AI Voice Assistant
+Vocalic 🎙️
 
-Making AI conversations feel instant.
+Real-Time AI Voice Assistant | Low-Latency Conversational AI
 
-Vocalic is a real-time AI voice assistant built for fast, natural, and uninterrupted conversations. It combines streaming speech recognition, LLM-powered intelligence, and low-latency text-to-speech to deliver responsive voice interactions across web and phone interfaces.
+Vocalic is an AI-powered voice assistant designed for natural, real-time conversations with minimal response latency. It combines streaming speech recognition, LLM-powered intelligence, and streaming text-to-speech to create a responsive voice experience across web and phone interfaces.
 
-The core idea is simple: the AI starts speaking while it is still generating its response.
+The system is built around a streaming-first architecture that allows the AI to begin speaking while the rest of its response is still being generated.
 
-✨ Features
-⚡ Low-Latency Responses — Streaming LLM and TTS pipeline.
-🎤 Real-Time Speech Recognition — Powered by AssemblyAI.
-🧠 AI-Powered Conversations — AssemblyAI LLM Gateway with Qwen.
-🔊 Streaming Text-to-Speech — Incremental audio generation and playback.
-🔄 Voice Interruption — Stop ongoing AI speech when the user speaks.
-🌐 Web Application — React and Vite frontend.
-📞 Phone Integration — Twilio Media Streams.
-🔐 Authentication — Clerk authentication.
-🗄️ Persistent Storage — Neon PostgreSQL.
-📊 Latency Monitoring — First-token, first-audio, and total response metrics.
+✨ Key Features
+Real-Time Voice Conversations: Interactive voice communication with AI.
+Low-Latency Responses: Streaming LLM generation and TTS processing reduce waiting time.
+Streaming Speech Recognition: AssemblyAI handles speech transcription.
+Streaming Text-to-Speech: AssemblyAI generates audio incrementally.
+Natural AI Responses: Powered by AssemblyAI's LLM Gateway.
+Voice Interruption: Users can interrupt ongoing AI speech.
+Web Application: React-based frontend with a Vite development environment.
+Phone Call Integration: Twilio Media Streams supports real-time phone conversations.
+Authentication: Secure user authentication using Clerk.
+Persistent Storage: Neon PostgreSQL stores application data.
+Latency Monitoring: Tracks first-token, first-audio, and total response times.
 ⚡ Low-Latency Architecture
 
-Traditional voice assistants often wait for the complete AI response before generating speech. This creates unnecessary delays.
+Vocalic uses a streaming-first architecture to minimize the delay between a user's question and the AI's spoken response.
 
-Vocalic uses a streaming-first architecture to process text and audio concurrently.
+Instead of waiting for the complete LLM response and then generating the entire audio file, Vocalic processes text and audio incrementally.
 
 How It Works
-text
-       🎤 User Speaks
-              |
-              v
-     AssemblyAI Speech-to-Text
-              |
-              v
-        LLM Gateway
-        (Qwen Model)
-              |
-       Streaming Tokens
-              |
-              v
-     Sentence-Level Buffering
-              |
-              v
-    AssemblyAI Streaming TTS
-              |
-        Audio Chunks
-              |
-              v
-      Immediate Playback
-              |
-              v
-        🔊 AI Speaks
+The user speaks into the application.
+AssemblyAI processes the incoming speech and provides transcription.
+The transcribed text is sent to the LLM Gateway.
+The LLM begins generating its response incrementally.
+Generated text is buffered into natural speech phrases.
+Phrases are sent to AssemblyAI's streaming TTS connection.
+Audio chunks are received and played immediately.
+The remaining response continues generating while earlier audio is playing.
+Latency Optimization Techniques
+Persistent WebSocket connections to reduce connection overhead.
+Incremental LLM response generation.
+Sentence-level text buffering.
+Concurrent LLM generation and TTS processing.
+Chunk-based audio streaming and playback.
+Browser audio processing using AudioWorklet and PCM16.
+Interruption handling to cancel unnecessary generation and playback.
+Latency instrumentation to identify performance bottlenecks.
 
-Performance Optimizations
-Technique	Benefit
-Persistent WebSockets	Reduces connection overhead
-LLM Token Streaming	Avoids waiting for the complete answer
-Sentence-Level Buffering	Sends usable phrases to TTS early
-Concurrent Processing	Generates text while audio is being produced
-Audio Chunk Streaming	Enables earlier playback
-AudioWorklet + PCM16	Efficient browser audio processing
-Interruption Handling	Cancels unnecessary generation and playback
-Latency Instrumentation	Identifies performance bottlenecks
+The goal is to achieve the lowest practical time-to-first-audio while maintaining natural and uninterrupted speech.
 
-Goal: Minimize time-to-first-audio while maintaining natural and uninterrupted speech.
-
-🛠️ Tech Stack
-Layer	Technology
+🛠️ Technology Stack
+Component	Technology
 Frontend	React + Vite
 Backend	Python + FastAPI
 Speech Recognition	AssemblyAI
 LLM Gateway	AssemblyAI
-AI Model	Qwen 3.5 4B 32K Fast
+LLM Model	Qwen 3.5 4B 32K Fast
 Text-to-Speech	AssemblyAI Streaming TTS
 Audio Processing	AudioWorklet + PCM16
 Database	Neon PostgreSQL
 Authentication	Clerk
 Phone Integration	Twilio Media Streams
-Python Package Manager	uv
-JavaScript Package Manager	npm
-🏗️ Project Architecture
+Backend Package Management	uv
+Frontend Package Management	npm
+🏗️ Architecture Overview
 text
-Vocalic/
-│
-├── Frontend (React + Vite)
-│       |
-│       | REST API / Streaming
-│       |
-├── Backend (FastAPI)
-│       |
-│       ├── Clerk Authentication
-│       |
-│       ├── AssemblyAI Services
-│       │       ├── Speech-to-Text
-│       │       ├── LLM Gateway
-│       │       └── Streaming TTS
-│       |
-│       ├── Agent Service
-│       |
-│       ├── Twilio Media Streams
-│       |
-│       └── Neon PostgreSQL
-│
-└── Audio Processing
-        └── PCM16 AudioWorklet
+                  VOCALIC
+                     |
+          +----------+----------+
+          |                     |
+      FRONTEND               BACKEND
+      React + Vite           FastAPI
+          |                     |
+          |               Clerk Authentication
+          |                     |
+          +------ API ----------+
+                                |
+                      +---------+---------+
+                      |                   |
+                 AssemblyAI          Neon PostgreSQL
+                      |
+              +-------+-------+
+              |       |       |
+             STT     LLM     TTS
+                     |
+                Qwen Model
+                     |
+              Streaming Text
+                     |
+              Streaming TTS
+                     |
+               Audio Chunks
+                     |
+              Frontend Playback
+
+             Twilio Media Streams
+                Phone Calls
 
 📁 Project Structure
 text
@@ -120,40 +109,47 @@ vocalic/
 │   ├── public/
 │   │   └── pcm16-worklet.js
 │   ├── src/
-│   └── package.json
+│   ├── package.json
+│   └── ...
 │
+├── README.md
 ├── pyproject.toml
 ├── uv.lock
-├── README.md
 └── .gitignore
+
+
+The structure above highlights the main application components; additional modules may exist in the repository.
 
 🚀 Getting Started
 Prerequisites
+
+Make sure you have installed:
+
 Python 3.11+
 Node.js and npm
 uv package manager
-AssemblyAI API key
-Neon PostgreSQL database
+A Neon PostgreSQL database
+AssemblyAI API account
 Clerk application
-Twilio account (optional, for phone integration)
+Twilio account (only if using phone integration)
 1. Clone the Repository
 bash
 git clone <YOUR_REPOSITORY_URL>
 cd vocalic
 
-2. Backend Configuration
+2. Configure Backend Environment
 
-Create a .env file in the project root:
+Create a .env file in the project root.
 
 env
 # AssemblyAI
-ASSEMBLYAI_API_KEY=your_api_key
+ASSEMBLYAI_API_KEY=your_assemblyai_api_key
 ASSEMBLYAI_DEFAULT_VOICE_ID=aai-kyla
 ASSEMBLYAI_LLM_MODEL=qwen3.5-4b-32k-fast
 
 # Neon PostgreSQL
-DATABASE_URL=your_pooled_database_url
-DATABASE_URL_UNPOOLED=your_unpooled_database_url
+DATABASE_URL=your_neon_pooled_connection_url
+DATABASE_URL_UNPOOLED=your_neon_unpooled_connection_url
 
 # Clerk Authentication
 CLERK_JWKS_URL=your_clerk_jwks_url
@@ -171,25 +167,27 @@ ENVIRONMENT=development
 AUTH_BYPASS_ENABLED=false
 
 # Twilio (Optional)
-TWILIO_ACCOUNT_SID=your_account_sid
-TWILIO_AUTH_TOKEN=your_auth_token
+TWILIO_ACCOUNT_SID=your_twilio_account_sid
+TWILIO_AUTH_TOKEN=your_twilio_auth_token
 
-# Optional: Tesseract
-# TESSERACT_CMD=your_tesseract_path
+# Optional: Local Tesseract executable path
+# TESSERACT_CMD=your_tesseract_executable_path
 
 
-Database note: Use the Neon pooled connection URL at runtime. Use the unpooled URL for migrations.
+Important: Use the pooled Neon connection URL for application runtime and the unpooled connection URL for database migrations.
 
-3. Frontend Configuration
+3. Configure Frontend Environment
 
-Create frontend/.env:
+Navigate to the frontend directory and create a .env file.
 
 env
 VITE_CLERK_PUBLISHABLE_KEY=your_clerk_publishable_key
 VITE_API_BASE_URL=http://localhost:8000
 
-Never expose secret API keys or database credentials through VITE_ variables.
-4. Run the Backend
+
+Never put secret API keys or database credentials in frontend environment variables. Vite exposes variables prefixed with VITE_ to browser code.
+
+4. Start the Backend
 
 From the project root:
 
@@ -197,11 +195,14 @@ bash
 uv run uvicorn backend.app.main:app --reload --port 8000
 
 
-Backend URL: http://localhost:8000
+Backend API:
 
-5. Run the Frontend
+text
+http://localhost:8000
 
-Open a new terminal:
+5. Start the Frontend
+
+Open another terminal:
 
 bash
 cd frontend
@@ -209,66 +210,66 @@ npm install
 npm run dev
 
 
-Frontend URL: http://localhost:5173
+Frontend:
+
+text
+http://localhost:5173
+
+🔐 Authentication & Security
+
+Vocalic uses Clerk for authentication and Neon PostgreSQL for persistent data storage.
+
+Security practices include:
+
+Backend-side authentication verification using Clerk JWKS.
+Authorized-party and issuer validation.
+CORS origin restrictions.
+Server-side storage of API secrets.
+Environment-based configuration.
+Separate pooled and unpooled database connections.
+Authentication bypass disabled by default.
+
+Never commit .env files, API keys, database URLs, or authentication secrets.
 
 📞 Phone Integration
 
-Vocalic supports AI-powered phone conversations through Twilio Media Streams.
+Vocalic supports phone-based AI conversations through Twilio Media Streams.
 
-The integration connects incoming phone audio to the FastAPI backend, allowing the application to process speech, generate AI responses, and return synthesized audio.
+Twilio connects incoming phone audio to the FastAPI backend, where the voice processing pipeline handles transcription, AI response generation, and speech synthesis.
 
-To enable phone integration:
+Configure the Twilio account credentials and publicly accessible HTTPS backend URL to enable phone integration.
 
-Configure your Twilio account credentials.
-Set the publicly accessible HTTPS backend URL.
-Configure the Twilio webhook and Media Streams connection.
-Ensure the backend is reachable by Twilio.
-📊 Latency Monitoring
+📊 Performance Monitoring
 
-Vocalic tracks important performance metrics to help optimize the voice pipeline.
+Vocalic measures key latency metrics:
 
 Metric	Description
-Time to First Token	Time until the LLM produces its first token
-Time to First Audio	Time until the first playable audio arrives
-Total Response Time	Time required to complete a response
-Streaming Duration	Duration of response generation and delivery
+Time to First Token	Time until the LLM produces its first output token
+Time to First Audio	Time until the first playable TTS audio arrives
+Total Response Time	Time required to complete the response
+Streaming Duration	Time spent generating and delivering the response
 
-These measurements help identify bottlenecks and evaluate improvements.
+These measurements help identify bottlenecks and continuously optimize conversational responsiveness.
 
-🔐 Security
-Keep all secret credentials in environment variables.
-Never commit .env files.
-Validate authentication using Clerk JWKS and issuer configuration.
-Restrict CORS to trusted origins.
-Keep database credentials and AssemblyAI keys on the backend.
-Disable authentication bypass in production.
-🛣️ Roadmap
+🗺️ Future Improvements
 Further reduce time-to-first-audio.
-Improve real-time audio synchronization.
-Enhance interruption and cancellation handling.
-Improve multi-turn conversational performance.
-Expand voice customization.
-Add advanced latency analytics.
-Improve phone conversation capabilities.
+Improve speech naturalness and streaming synchronization.
+Optimize interruption and cancellation handling.
+Improve multi-turn conversation performance.
+Add advanced voice customization.
+Expand real-time phone conversation capabilities.
+Add detailed performance analytics.
 🤝 Contributing
 
-Contributions and suggestions are welcome!
+Contributions, suggestions, and improvements are welcome.
 
 Fork the repository.
 Create a feature branch.
-Make your changes.
+Implement your changes.
 Test your implementation.
 Submit a pull request.
 📄 License
 
-A license has not yet been specified. Add a LICENSE file before distributing the project.
+Choose and add an appropriate open-source license before distributing the project.
 
-<div align="center">
-
-🎙️ Vocalic
-
-Making AI conversations feel instant.
-
-Built for real-time voice interaction.
-
-</div>
+Vocalic — Making AI conversations feel instant. 🎙️
