@@ -176,7 +176,10 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   };
 
   const stopSpeech = () => {
-    for (const source of playbackSourcesRef.current) source.onended = null;
+    for (const source of playbackSourcesRef.current) {
+      source.onended = null;
+      source.stop();
+    }
     playbackSourcesRef.current.clear();
     const context = playbackContextRef.current;
     playbackContextRef.current = null;
