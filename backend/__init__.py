@@ -1,0 +1,1 @@
+"""Vocalic FastAPI application package."""

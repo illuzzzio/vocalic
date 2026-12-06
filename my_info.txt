@@ -1,0 +1,6 @@
+Clerk-protected React dashboard in a green/black shadcn-style design.
+Agent setup: choose an AssemblyAI library voice or save a consented cloned-voice ID; every voice profile is stored per Clerk user in Neon Postgres.
+Knowledge base: custom agent instructions plus uploads for PDFs, Word, CSV/Excel, text, and OCR-readable screenshots/images; relevant extracts are added to the agent answer.
+FastAPI endpoints for voices, agents, uploads, chat/audio turns, and a Twilio voice webhook.
+Unanswered-call path: forward an existing business line to a Twilio number after no answer, then Twilio invokes the agent webhook. The real-time media bridge will be kept as a clearly separated production integration point.
+AssemblyAI continues to provide STT, the LLM Gateway, and TTS. AssemblyAI’s current clone creation is dashboard-based: the app securely records the returned clone ID rather than pretending to create a clone through an unsupported API.
