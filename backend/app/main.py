@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import json
 from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from twilio.request_validator import RequestValidator
@@ -30,8 +31,13 @@ from .schemas import (
     VoiceProfileCreate,
     VoiceProfileRead,
 )
-from .services.agent import answer_agent
-from .services.assembly import synthesize_browser_audio, transcribe_audio
+from .services.agent import answer_agent, prepare_agent_messages
+from .services.assembly import (
+    create_browser_tts_session,
+    stream_agent_response,
+    synthesize_browser_audio,
+    transcribe_audio,
+)
 from .services.knowledge import chunk_text, extract_media_text
 from .services.twilio_media import run_twilio_media_stream
 
@@ -276,6 +282,37 @@ async def reply_to_agent(
     agent = await _owned_agent(session, user, agent_id)
     reply, sources = await answer_agent(session, agent, payload.message, payload.history)
     return AgentReply(reply=reply, sources=sources)
+
+
+def _sse_event(event: str, payload: dict[str, object]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post(f"{settings.api_prefix}/agents/{{agent_id}}/conversation-stream")
+async def stream_agent_conversation(
+    agent_id: UUID,
+    payload: ChatTurn,
+    user: CurrentUser = Depends(require_user),
+    session: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    agent = await _owned_agent(session, user, agent_id)
+    messages, sources = await prepare_agent_messages(session, agent, payload.message, payload.history)
+    tts_session = create_browser_tts_session(
+        agent.voice_profile.provider_voice_id,
+        agent.voice_profile.language,
+    )
+
+    async def events() -> AsyncIterator[str]:
+        async for event, data in stream_agent_response(messages, tts_session):
+            if event == "meta":
+                data["sources"] = sources
+            yield _sse_event(event, data)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post(f"{settings.api_prefix}/agents/{{agent_id}}/speak")

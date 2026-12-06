@@ -75,6 +75,21 @@ export class VocalicApi {
   reply(agentId: string, message: string, history: { role: string; content: string }[], signal?: AbortSignal) {
     return this.request<{ reply: string; sources: string[] }>(`/api/agents/${agentId}/reply`, { method: "POST", body: JSON.stringify({ message, history }), signal });
   }
+  async conversationStream(agentId: string, message: string, history: { role: string; content: string }[], signal?: AbortSignal) {
+    const token = await this.getToken();
+    const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"}/api/agents/${agentId}/conversation-stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ message, history }),
+      signal
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new ApiError(body.detail ?? "Could not start the conversation.", response.status);
+    }
+    if (!response.body) throw new ApiError("The conversation stream is unavailable.", response.status);
+    return response;
+  }
   async speak(agentId: string, message: string, signal?: AbortSignal) {
     const token = await this.getToken();
     const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"}/api/agents/${agentId}/speak`, {

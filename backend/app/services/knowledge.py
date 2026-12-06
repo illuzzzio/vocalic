@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
+import shutil
 from pathlib import Path
 
 from docx import Document
@@ -86,16 +88,41 @@ def _decode_text(content: bytes) -> str:
 def _extract_image_text(content: bytes) -> str:
     try:
         import pytesseract
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Image OCR requires the pytesseract Python package.") from exc
 
-        if settings.tesseract_cmd:
-            pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
-        text = pytesseract.image_to_string(Image.open(io.BytesIO(content)))
-    except Exception as exc:
+    if settings.tesseract_cmd and not Path(settings.tesseract_cmd).expanduser().is_file():
+        raise HTTPException(status_code=503, detail="TESSERACT_CMD does not point to an existing executable.")
+    command = _find_tesseract()
+    if not command:
         raise HTTPException(
-            status_code=422,
-            detail="Image OCR is unavailable. Install Tesseract OCR and set TESSERACT_CMD if it is not on PATH.",
-        ) from exc
-    return text
+            status_code=503,
+            detail="Image OCR is unavailable because Tesseract is not installed. Install Tesseract OCR or set TESSERACT_CMD.",
+        )
+    pytesseract.pytesseract.tesseract_cmd = command
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            return pytesseract.image_to_string(image.convert("RGB")).strip()
+    except pytesseract.TesseractNotFoundError as exc:
+        raise HTTPException(status_code=503, detail="Tesseract could not be started. Check TESSERACT_CMD.") from exc
+    except (OSError, ValueError, pytesseract.TesseractError) as exc:
+        raise HTTPException(status_code=422, detail="The image could not be read by OCR.") from exc
+
+
+def _find_tesseract() -> str | None:
+    if settings.tesseract_cmd:
+        configured = Path(settings.tesseract_cmd).expanduser()
+        return str(configured) if configured.is_file() else None
+
+    command = shutil.which("tesseract")
+    if command:
+        return command
+    if os.name == "nt":
+        default_install = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+        if default_install.is_file():
+            return str(default_install)
+    return None
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> list[str]:

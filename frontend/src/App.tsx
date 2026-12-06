@@ -6,6 +6,7 @@ import { Agent, ApiError, KnowledgeDocument, LibraryVoice, VocalicApi, VoiceProf
 
 type View = "agents" | "knowledge" | "phone";
 type Message = { role: "user" | "assistant"; content: string; sources?: string[] };
+type StreamMetrics = { first_token_ms: number | null; first_audio_ms: number | null; total_response_ms: number };
 type VoiceSession = {
   socket: WebSocket;
   stream: MediaStream;
@@ -156,12 +157,15 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   const [speaking, setSpeaking] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const [partialTranscript, setPartialTranscript] = useState("");
+  const [streamMetrics, setStreamMetrics] = useState<StreamMetrics | null>(null);
   const messagesRef = useRef<Message[]>([]);
   const voiceSessionRef = useRef<VoiceSession | null>(null);
   const pendingVoiceRef = useRef<PendingVoiceAttempt | null>(null);
   const voiceAttemptRef = useRef(0);
-  const voiceQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const playbackContextRef = useRef<AudioContext | null>(null);
+  const playbackSourcesRef = useRef(new Set<AudioBufferSourceNode>());
+  const playbackScheduledUntilRef = useRef(0);
+  const audioStreamCompleteRef = useRef(false);
   const activeRequestRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
 
@@ -172,13 +176,13 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   };
 
   const stopSpeech = () => {
-    const player = audioPlayerRef.current;
-    if (player) {
-      player.pause();
-      player.currentTime = 0;
-      if (player.src.startsWith("blob:")) URL.revokeObjectURL(player.src);
-      audioPlayerRef.current = null;
-    }
+    for (const source of playbackSourcesRef.current) source.onended = null;
+    playbackSourcesRef.current.clear();
+    const context = playbackContextRef.current;
+    playbackContextRef.current = null;
+    if (context && context.state !== "closed") void context.close();
+    playbackScheduledUntilRef.current = 0;
+    audioStreamCompleteRef.current = false;
     setSpeaking(false);
   };
 
@@ -198,47 +202,140 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     const history = messagesRef.current.map(({ role, content }) => ({ role, content }));
     appendMessage({ role: "user", content: question });
     setWorking(true);
+    setStreamMetrics(null);
+    audioStreamCompleteRef.current = false;
     onError(null);
-    try {
-      const result = await api.reply(agent.id, question, history, controller.signal);
+    let responseText = "";
+    let assistantMessageStarted = false;
+    let sources: string[] = [];
+    let sampleRate = 24000;
+    let completed = false;
+
+    const playPcmChunk = async (encodedAudio: string) => {
       if (requestId !== requestIdRef.current) return;
-      appendMessage({ role: "assistant", content: result.reply, sources: result.sources });
-      const audioUrl = await api.speak(agent.id, result.reply, controller.signal);
-      if (requestId !== requestIdRef.current) {
-        URL.revokeObjectURL(audioUrl);
+      const binary = window.atob(encodedAudio);
+      if (binary.length < 2 || binary.length % 2 !== 0) return;
+      let context = playbackContextRef.current;
+      if (!context || context.state === "closed") {
+        context = new AudioContext();
+        playbackContextRef.current = context;
+      }
+      if (context.state === "suspended") await context.resume();
+      if (requestId !== requestIdRef.current) return;
+
+      const pcm = new Float32Array(binary.length / 2);
+      for (let index = 0; index < pcm.length; index += 1) {
+        const unsigned = binary.charCodeAt(index * 2) | (binary.charCodeAt(index * 2 + 1) << 8);
+        pcm[index] = (unsigned > 0x7fff ? unsigned - 0x10000 : unsigned) / 0x8000;
+      }
+      const buffer = context.createBuffer(1, pcm.length, sampleRate);
+      buffer.copyToChannel(pcm, 0);
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      const startAt = Math.max(context.currentTime + 0.02, playbackScheduledUntilRef.current);
+      playbackScheduledUntilRef.current = startAt + buffer.duration;
+      playbackSourcesRef.current.add(source);
+      source.onended = () => {
+        playbackSourcesRef.current.delete(source);
+        if (audioStreamCompleteRef.current && playbackSourcesRef.current.size === 0) setSpeaking(false);
+      };
+      source.start(startAt);
+      setSpeaking(true);
+    };
+
+    const updateAssistantText = (delta: string) => {
+      responseText += delta;
+      if (!assistantMessageStarted) {
+        assistantMessageStarted = true;
+        const next = [...messagesRef.current, { role: "assistant" as const, content: responseText, sources }];
+        messagesRef.current = next;
+        setMessages(next);
         return;
       }
-      const player = new Audio(audioUrl);
-      audioPlayerRef.current = player;
-      setSpeaking(true);
-      player.onended = () => {
-        URL.revokeObjectURL(audioUrl);
-        if (audioPlayerRef.current === player) {
-          audioPlayerRef.current = null;
-          setSpeaking(false);
-        }
+      const next = [...messagesRef.current];
+      const index = next.length - 1;
+      next[index] = { role: "assistant", content: responseText, sources };
+      messagesRef.current = next;
+      setMessages(next);
+    };
+
+    const handleSseFrame = async (frame: string) => {
+      let eventName = "message";
+      let eventData = "";
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) eventData += line.slice(5).trim();
+      }
+      if (!eventData) return;
+      const payload = JSON.parse(eventData) as {
+        text?: string;
+        data?: string;
+        message?: string;
+        sources?: string[];
+        sample_rate?: number;
+        first_token_ms?: number | null;
+        first_audio_ms?: number | null;
+        total_response_ms?: number;
       };
-      try {
-        await player.play();
-      } catch {
-        URL.revokeObjectURL(audioUrl);
-        if (audioPlayerRef.current === player) {
-          audioPlayerRef.current = null;
-          setSpeaking(false);
+      if (eventName === "meta") {
+        sources = Array.isArray(payload.sources) ? payload.sources : [];
+        sampleRate = typeof payload.sample_rate === "number" ? payload.sample_rate : 24000;
+      } else if (eventName === "text" && typeof payload.text === "string") {
+        updateAssistantText(payload.text);
+      } else if (eventName === "audio" && typeof payload.data === "string") {
+        await playPcmChunk(payload.data);
+      } else if (eventName === "error") {
+        onError(payload.message || "The conversation stream failed.");
+      } else if (eventName === "complete") {
+        completed = true;
+        audioStreamCompleteRef.current = true;
+        if (typeof payload.total_response_ms === "number") {
+          setStreamMetrics({
+            first_token_ms: typeof payload.first_token_ms === "number" ? payload.first_token_ms : null,
+            first_audio_ms: typeof payload.first_audio_ms === "number" ? payload.first_audio_ms : null,
+            total_response_ms: payload.total_response_ms
+          });
+        }
+        if (playbackSourcesRef.current.size === 0) setSpeaking(false);
+      }
+    };
+
+    try {
+      const response = await api.conversationStream(agent.id, question, history, controller.signal);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (requestId === requestIdRef.current) {
+        const result = await reader.read();
+        if (result.done) break;
+        buffer += decoder.decode(result.value, { stream: true });
+        let frameEnd = buffer.indexOf("\n\n");
+        while (frameEnd !== -1) {
+          await handleSseFrame(buffer.slice(0, frameEnd));
+          buffer = buffer.slice(frameEnd + 2);
+          frameEnd = buffer.indexOf("\n\n");
         }
       }
+      buffer += decoder.decode();
+      if (buffer.trim()) await handleSseFrame(buffer);
+      if (requestId === requestIdRef.current && !completed) {
+        throw new Error("The conversation stream ended before it completed.");
+      }
     } catch (err) {
-      if (!controller.signal.aborted) onError(readError(err));
+      if (!controller.signal.aborted && requestId === requestIdRef.current) onError(readError(err));
     } finally {
       if (requestId === requestIdRef.current) {
         activeRequestRef.current = null;
         setWorking(false);
+        audioStreamCompleteRef.current = true;
+        if (playbackSourcesRef.current.size === 0) setSpeaking(false);
       }
     }
   };
 
   const enqueueVoiceQuestion = (question: string) => {
-    voiceQueueRef.current = voiceQueueRef.current.then(() => handleQuestion(question));
+    void handleQuestion(question);
   };
 
   const startVoice = async () => {
@@ -469,6 +566,11 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
           <p className="mt-1 text-xs text-muted-foreground">Interrupt by speaking; the agent stops and listens for your next turn.</p>
         </div>
       </div>
+      {streamMetrics && (
+        <p className="mt-2 text-xs text-muted-foreground" aria-live="polite">
+          Stream latency: first token {streamMetrics.first_token_ms ?? "—"} ms · first audio {streamMetrics.first_audio_ms ?? "—"} ms · total {streamMetrics.total_response_ms} ms
+        </p>
+      )}
       <div className="mt-4 max-h-72 space-y-3 overflow-auto pr-1">
         {!messages.length && <p className="rounded-lg bg-black/15 p-4 text-sm text-muted-foreground">Ask a question or start the microphone. Upload business information in Knowledge to ground answers.</p>}
         {messages.map((item, index) => (
@@ -596,7 +698,10 @@ function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi;
             className="sr-only"
             type="file"
             accept=".pdf,.docx,.xlsx,.xlsm,.csv,.tsv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.mp4,.mov,.webm,.m4v"
-            onChange={(event) => void upload(event.target.files?.[0])}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              void upload(input.files?.[0]).finally(() => { input.value = ""; });
+            }}
           />
           <FileUp className="size-4" />{uploading ? "Extracting knowledge…" : "Choose a file"}
         </label>

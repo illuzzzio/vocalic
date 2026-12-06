@@ -54,7 +54,7 @@ On first local API startup, tables are created when `AUTO_CREATE_SCHEMA=true`. F
 
 Set each agent's saved instructions in **Knowledge**. Uploads are limited to 10 MB per file; supported video formats are MP4, MOV, WebM, and M4V, and Vocalic sends the media to AssemblyAI to transcribe its audio track. Image OCR runs locally and requires Tesseract.
 
-In **Agents**, select **Talk to agent** and allow microphone access. Use HTTPS in deployed environments (localhost is allowed for development). Speaking while a reply is playing interrupts it; the agent then processes the new utterance. Typing a question and pressing Enter also stops the current voice conversation and submits the new question. AssemblyAI streaming transcription is live, while answer generation and speech synthesis still add provider latency.
+In **Agents**, select **Talk to agent** and allow microphone access. Use HTTPS in deployed environments (localhost is allowed for development). Speaking while a reply is playing interrupts it; the agent then processes the new utterance. Typing a question and pressing Enter also stops the current voice conversation and submits the new question. LLM text streams as it is generated, and complete phrases are sent to a single persistent AssemblyAI TTS WebSocket for incremental PCM playback. The dashboard reports first-token, first-audio, and total response latency for each turn.
 
 ## Phone routing
 
