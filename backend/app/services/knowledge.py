@@ -12,11 +12,13 @@ from PIL import Image
 from pypdf import PdfReader
 
 from ..config import settings
+from .assembly import transcribe_audio
 
 
 TEXT_EXTENSIONS = {".txt", ".md", ".json", ".xml", ".html", ".log"}
 CSV_EXTENSIONS = {".csv", ".tsv"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".m4v"}
 
 
 def extract_text(filename: str, content: bytes) -> tuple[str, str]:
@@ -62,8 +64,14 @@ def extract_text(filename: str, content: bytes) -> tuple[str, str]:
         return _extract_image_text(content), "ocr"
     raise HTTPException(
         status_code=415,
-        detail="Unsupported file. Upload PDF, DOCX, CSV/TSV, XLSX, TXT/MD, or PNG/JPG/WebP image files.",
+        detail="Unsupported file. Upload PDF, DOCX, CSV/TSV, XLSX, TXT/MD, PNG/JPG/WebP images, or MP4/MOV/WebM/M4V video.",
     )
+
+
+async def extract_media_text(filename: str, content: bytes) -> tuple[str, str]:
+    if Path(filename).suffix.lower() in VIDEO_EXTENSIONS:
+        return await transcribe_audio(content), "transcription"
+    return extract_text(filename, content)
 
 
 def _decode_text(content: bytes) -> str:

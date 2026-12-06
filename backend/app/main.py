@@ -5,8 +5,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from twilio.request_validator import RequestValidator
@@ -30,7 +32,7 @@ from .schemas import (
 )
 from .services.agent import answer_agent
 from .services.assembly import synthesize_browser_audio, transcribe_audio
-from .services.knowledge import chunk_text, extract_text
+from .services.knowledge import chunk_text, extract_media_text
 from .services.twilio_media import run_twilio_media_stream
 
 
@@ -243,7 +245,7 @@ async def upload_knowledge(
         raise HTTPException(status_code=422, detail="The uploaded file is empty.")
     if len(content) > settings.max_knowledge_file_bytes:
         raise HTTPException(status_code=413, detail="The file is larger than the 10 MB knowledge-base limit.")
-    extracted_text, extraction_method = extract_text(filename, content)
+    extracted_text, extraction_method = await extract_media_text(filename, content)
     chunks = chunk_text(extracted_text)
     if not chunks:
         raise HTTPException(status_code=422, detail="No readable text was found in this file.")
@@ -300,6 +302,44 @@ async def transcribe_agent_audio(
     if not audio:
         raise HTTPException(status_code=422, detail="The audio file is empty.")
     return {"text": await transcribe_audio(audio)}
+
+
+@app.post(f"{settings.api_prefix}/agents/{{agent_id}}/realtime-token")
+async def create_realtime_token(
+    agent_id: UUID,
+    user: CurrentUser = Depends(require_user),
+    session: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    await _owned_agent(session, user, agent_id)
+    api_key = settings.assembly_key
+    if not api_key:
+        raise HTTPException(status_code=503, detail="ASSEMBLYAI_API_KEY is not configured.")
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                "https://token.assemblyai.com/v1/token",
+                headers={"Authorization": api_key},
+                json={
+                    "product": "streaming",
+                    "expires_in_seconds": 60,
+                    "max_session_duration_seconds": 900,
+                    "access": {
+                        "tts": {"enabled": False},
+                        "speech_to_speech": {"enabled": False},
+                        "llm_gateway": {"enabled": False},
+                    },
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="AssemblyAI could not issue a realtime token.") from exc
+
+    token = body.get("token") if isinstance(body, dict) else None
+    if not isinstance(token, str) or not token:
+        raise HTTPException(status_code=502, detail="AssemblyAI returned an invalid realtime token response.")
+    return JSONResponse({"token": token}, headers={"Cache-Control": "no-store"})
 
 
 @app.get(f"{settings.api_prefix}/agents/{{agent_id}}/phone-connection")

@@ -5,8 +5,9 @@ Vocalic is a Clerk-authenticated React dashboard and FastAPI service for buildin
 ## What it includes
 
 - AssemblyAI library voices and consented-clone ID profiles, stored per user in Neon Postgres.
-- Agent instructions plus a searchable knowledge base for PDF, DOCX, CSV/Excel, text, and OCR-readable images.
+- Saved per-agent instructions plus a searchable knowledge base for documents, spreadsheets, images, and video-audio transcription.
 - Speech-to-text, LLM answers, and text-to-speech through AssemblyAI.
+- Live browser microphone conversations with interruption handling and spoken replies.
 - A secure Twilio webhook and bidirectional Media Streams bridge for phone calls.
 - A green/black Vite React dashboard with Clerk sign-in.
 
@@ -49,12 +50,19 @@ npm run dev
 
 On first local API startup, tables are created when `AUTO_CREATE_SCHEMA=true`. For production, apply [`backend/migrations/001_initial.sql`](backend/migrations/001_initial.sql) using the direct, non-pooler Neon URL and set `AUTO_CREATE_SCHEMA=false`.
 
+## Knowledge and browser voice
+
+Set each agent's saved instructions in **Knowledge**. Uploads are limited to 10 MB per file; supported video formats are MP4, MOV, WebM, and M4V, and Vocalic sends the media to AssemblyAI to transcribe its audio track. Image OCR runs locally and requires Tesseract.
+
+In **Agents**, select **Talk to agent** and allow microphone access. Use HTTPS in deployed environments (localhost is allowed for development). Speaking while a reply is playing interrupts it; the agent then processes the new utterance. Typing a question and pressing Enter also stops the current voice conversation and submits the new question. AssemblyAI streaming transcription is live, while answer generation and speech synthesis still add provider latency.
+
 ## Phone routing
 
-1. Give each agent a selected AssemblyAI voice and activate the agent.
-2. In **Phone**, copy the generated webhook URL into a Twilio voice-enabled number, or enter its `PN...` incoming-phone-number SID to configure a number on the configured Twilio account.
-3. In the business phone provider/PBX, enable conditional call forwarding (forward on no answer/busy) to that Twilio number.
-4. Deploy the API on public HTTPS/WSS before testing a real call. Twilio calls the webhook, streams 8 kHz mu-law audio to the FastAPI bridge, and receives AssemblyAI’s spoken response back.
+1. In Twilio Console, buy or select a voice-capable phone number. Add `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` to the backend `.env`; keep both values server-side.
+2. Deploy FastAPI on a publicly reachable HTTPS host with WebSocket support, then set `PUBLIC_BASE_URL` to that exact HTTPS origin and restart the API.
+3. In Vocalic, select an agent with a saved voice and open **Phone**. Enter the Twilio incoming phone number's `PN...` SID; Vocalic configures its voice webhook using the Twilio REST API. Alternatively, copy the webhook URL shown there and set it as the number's **A call comes in** webhook in Twilio Console using HTTP `POST`.
+4. Call the Twilio number to test. To use it for an existing business line, configure conditional call forwarding (for busy/no-answer) with the business phone provider to the Twilio number.
+5. In production, make sure the webhook URL and `PUBLIC_BASE_URL` match exactly. Twilio must be able to reach both the HTTPS webhook and WSS media stream.
 
 Twilio webhook signature validation is mandatory in production. Use a valid `PUBLIC_BASE_URL` that exactly matches the configured Twilio URL.
 

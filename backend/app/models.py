@@ -51,7 +51,7 @@ class Agent(Timestamped, Base):
     knowledge_documents: Mapped[list["KnowledgeDocument"]] = relationship(
         back_populates="agent", cascade="all, delete-orphan"
     )
-    calls: Mapped[list["CallSession"]] = relationship(back_populates="agent")
+    calls: Mapped[list["CallSession"]] = relationship(back_populates="agent", cascade="all, delete-orphan")
 
 
 class KnowledgeDocument(Timestamped, Base):

@@ -1,17 +1,50 @@
 import { Show, SignInButton, UserButton, useAuth } from "@clerk/react";
-import { Bot, Check, ChevronRight, CircleHelp, Copy, FileUp, Headphones, LoaderCircle, Mic2, PhoneCall, Plus, Radio, Send, Sparkles, Volume2 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { Bot, Check, ChevronRight, CircleHelp, Copy, FileUp, Headphones, LoaderCircle, Mic2, PhoneCall, Plus, Radio, Send, Sparkles, Square, Trash2, Volume2 } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/button";
 import { Agent, ApiError, KnowledgeDocument, LibraryVoice, VocalicApi, VoiceProfile } from "@/lib/api";
 
 type View = "agents" | "knowledge" | "phone";
 type Message = { role: "user" | "assistant"; content: string; sources?: string[] };
+type VoiceSession = {
+  socket: WebSocket;
+  stream: MediaStream;
+  context: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  processor: AudioWorkletNode;
+  mutedOutput: GainNode;
+  audioReleased: boolean;
+};
+type PendingVoiceAttempt = {
+  controller: AbortController;
+  stream?: MediaStream;
+  context?: AudioContext;
+  socket?: WebSocket;
+};
+type RealtimeEvent = {
+  type?: string;
+  transcript?: string;
+  end_of_turn?: boolean;
+  turn_order?: number;
+  error?: string;
+};
 
 const inputClass = "w-full rounded-md border bg-black/20 px-3 py-2 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-white/70";
 const cardClass = "rounded-xl border border-white/10 bg-card/90 shadow-2xl shadow-black/20";
 
 function Loading() { return <LoaderCircle className="size-4 animate-spin" />; }
 function ErrorNote({ message }: { message: string | null }) { return message ? <p className="rounded-md border border-red-400/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">{message}</p> : null; }
+
+function releaseVoiceAudio(session: VoiceSession) {
+  if (session.audioReleased) return;
+  session.audioReleased = true;
+  session.processor.port.onmessage = null;
+  session.source.disconnect();
+  session.processor.disconnect();
+  session.mutedOutput.disconnect();
+  session.stream.getTracks().forEach((track) => track.stop());
+  if (session.context.state !== "closed") void session.context.close();
+}
 
 export default function App({ clerkMissing = false }: { clerkMissing?: boolean }) {
   if (clerkMissing) return <SetupScreen />;
@@ -48,30 +81,550 @@ function Dashboard() {
   };
   useEffect(() => { void refresh(); }, []);
 
-  return <div className="min-h-screen lg:grid lg:grid-cols-[248px_1fr]"><aside className="flex border-b border-white/10 bg-black/25 p-4 lg:min-h-screen lg:flex-col lg:border-b-0 lg:border-r"><Logo /><nav className="ml-auto flex gap-1 lg:ml-0 lg:mt-10 lg:flex-col">{([{ id: "agents", label: "Agents", icon: Bot }, { id: "knowledge", label: "Knowledge", icon: FileUp }, { id: "phone", label: "Phone", icon: PhoneCall }] as const).map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setView(id)} className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${view === id ? "bg-white/10 text-zinc-200" : "text-muted-foreground hover:bg-white/5 hover:text-white"}`}><Icon className="size-4" />{label}</button>)}</nav><div className="ml-3 lg:mt-auto lg:ml-0"><UserButton appearance={{ elements: { avatarBox: "size-8" } }} /></div></aside><main className="mx-auto w-full max-w-7xl p-5 md:p-8"><header className="mb-8 flex items-end justify-between"><div><p className="text-sm font-medium text-zinc-200">Vocalic workspace</p><h1 className="mt-1 text-2xl font-semibold">{view === "agents" ? "Your voice agents" : view === "knowledge" ? "Knowledge base" : "Phone connection"}</h1></div>{loading && <Loading />}</header><ErrorNote message={error} />{view === "agents" && <AgentsView api={api} voices={voices} library={library} agents={agents} selected={selected} onRefresh={refresh} onSelect={setSelectedId} onError={setError} />}{view === "knowledge" && <KnowledgeView api={api} selected={selected} onError={setError} />}{view === "phone" && <PhoneView api={api} selected={selected} onError={setError} />}</main></div>;
+  const title = view === "agents" ? "Your voice agents" : view === "knowledge" ? "Knowledge base" : "Phone connection";
+
+  return (
+    <div className="min-h-screen lg:grid lg:grid-cols-[248px_1fr]">
+      <aside className="flex border-b border-white/10 bg-black/25 p-4 lg:min-h-screen lg:flex-col lg:border-b-0 lg:border-r">
+        <Logo />
+        <nav className="ml-auto flex gap-1 lg:ml-0 lg:mt-10 lg:flex-col">
+          {([
+            { id: "agents", label: "Agents", icon: Bot },
+            { id: "knowledge", label: "Knowledge", icon: FileUp },
+            { id: "phone", label: "Phone", icon: PhoneCall }
+          ] as const).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setView(id)}
+              className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${view === id ? "bg-white/10 text-zinc-200" : "text-muted-foreground hover:bg-white/5 hover:text-white"}`}
+            >
+              <Icon className="size-4" />{label}
+            </button>
+          ))}
+        </nav>
+        <div className="ml-3 lg:mt-auto lg:ml-0">
+          <UserButton appearance={{ elements: { avatarBox: "size-8" } }} />
+        </div>
+      </aside>
+      <main className="mx-auto w-full max-w-7xl p-5 md:p-8">
+        <header className="mb-8 flex items-end justify-between">
+          <div>
+            <p className="text-sm font-medium text-zinc-200">Vocalic workspace</p>
+            <h1 className="mt-1 text-2xl font-semibold">{title}</h1>
+          </div>
+          {loading && <Loading />}
+        </header>
+        <ErrorNote message={error} />
+        {view === "agents" && <AgentsView api={api} voices={voices} library={library} agents={agents} selected={selected} onRefresh={refresh} onSelect={setSelectedId} onError={setError} />}
+        {view === "knowledge" && <KnowledgeView api={api} selected={selected} onError={setError} onRefresh={refresh} />}
+        {view === "phone" && <PhoneView api={api} selected={selected} onError={setError} />}
+      </main>
+    </div>
+  );
 }
 
 function AgentsView({ api, voices, library, agents, selected, onRefresh, onSelect, onError }: { api: VocalicApi; voices: VoiceProfile[]; library: LibraryVoice[]; agents: Agent[]; selected?: Agent; onRefresh: () => Promise<void>; onSelect: (id: string) => void; onError: (message: string | null) => void }) {
   const [voiceId, setVoiceId] = useState(""); const [cloneId, setCloneId] = useState(""); const [creatingVoice, setCreatingVoice] = useState(false); const [creatingAgent, setCreatingAgent] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
   const createLibraryVoice = async (voice: LibraryVoice) => { setCreatingVoice(true); onError(null); try { await api.createVoice({ display_name: voice.name, provider_voice_id: voice.id, mode: "library", language: voice.language, consent_attested: false }); await onRefresh(); } catch (err) { onError(readError(err)); } finally { setCreatingVoice(false); } };
   const createClone = async () => { if (!cloneId.trim()) return; setCreatingVoice(true); try { await api.createVoice({ display_name: "My cloned voice", provider_voice_id: cloneId.trim(), mode: "clone", language: "english", consent_attested: true }); setCloneId(""); await onRefresh(); } catch (err) { onError(readError(err)); } finally { setCreatingVoice(false); } };
   const submitAgent = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); const profile = voiceId || voices[0]?.id; if (!profile) { onError("Save an AssemblyAI voice profile before creating an agent."); return; } setCreatingAgent(true); try { const agent = await api.createAgent({ name: String(form.get("name")), system_prompt: String(form.get("prompt")), voice_profile_id: profile, greeting: String(form.get("greeting")) }); onSelect(agent.id); await onRefresh(); } catch (err) { onError(readError(err)); } finally { setCreatingAgent(false); } };
-  return <div className="grid gap-6 xl:grid-cols-[1fr_1.25fr]"><section className={`${cardClass} p-5`}><div className="flex items-center justify-between"><h2 className="font-medium">Agent roster</h2><span className="rounded-full bg-white/10 px-2 py-1 text-xs text-zinc-200">{agents.length} active</span></div><div className="mt-4 space-y-2">{agents.map((agent) => <button key={agent.id} onClick={() => onSelect(agent.id)} className={`w-full rounded-lg border p-4 text-left transition ${selected?.id === agent.id ? "border-white/40 bg-white/10" : "border-white/5 bg-black/10 hover:border-white/20"}`}><div className="flex justify-between"><span className="font-medium">{agent.name}</span><span className="text-xs text-zinc-200">{agent.is_active ? "Live" : "Paused"}</span></div><p className="mt-1 text-sm text-muted-foreground">{agent.voice_profile.display_name} · {agent.voice_profile.mode === "clone" ? "Cloned" : "Library"} voice</p></button>)}{!agents.length && <p className="rounded-lg border border-dashed border-white/10 p-6 text-center text-sm text-muted-foreground">Create your first agent on the right.</p>}</div></section><section className={`${cardClass} p-5`}><div className="flex items-center gap-2"><Sparkles className="size-4 text-zinc-200" /><h2 className="font-medium">{selected ? "Create another agent" : "Create your first agent"}</h2></div><form className="mt-5 space-y-4" onSubmit={submitAgent}><label className="block text-sm text-muted-foreground">Agent name<input className={`${inputClass} mt-1.5`} name="name" required placeholder="Dental front desk" /></label><label className="block text-sm text-muted-foreground">How should it help?<textarea className={`${inputClass} mt-1.5 min-h-28 resize-y`} name="prompt" required defaultValue="You are a helpful business assistant. Answer customer questions accurately, politely, and in a concise way." /></label><label className="block text-sm text-muted-foreground">Opening greeting<input className={`${inputClass} mt-1.5`} name="greeting" defaultValue="Thanks for calling. How can I help today?" /></label><div><p className="text-sm text-muted-foreground">Voice</p><select className={`${inputClass} mt-1.5`} value={voiceId || voices[0]?.id || ""} onChange={(event) => setVoiceId(event.target.value)} disabled={!voices.length}><option value="">Save a voice below first</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.display_name} · {voice.mode}</option>)}</select></div><Button className="w-full" disabled={creatingAgent}>{creatingAgent ? <Loading /> : <><Plus className="size-4" />Create agent</>}</Button></form></section><section className={`${cardClass} p-5 xl:col-span-2`}><div className="flex items-start gap-3"><Volume2 className="mt-0.5 size-5 text-zinc-200" /><div><h2 className="font-medium">AssemblyAI voices</h2><p className="mt-1 text-sm text-muted-foreground">Choose a library voice, or create a consented clone in the AssemblyAI dashboard and paste its returned voice ID here. Vocalic keeps only that ID in Neon.</p></div></div><div className="mt-5 grid gap-3 md:grid-cols-3 lg:grid-cols-5">{library.map((voice) => <button key={voice.id} onClick={() => void createLibraryVoice(voice)} disabled={creatingVoice} className="rounded-lg border border-white/10 bg-black/10 p-3 text-left hover:border-white/40"><p className="font-medium">{voice.name}</p><p className="mt-1 text-xs text-muted-foreground">{voice.language} · {voice.accent}</p><p className="mt-3 text-xs text-zinc-200">{voices.some((saved) => saved.provider_voice_id === voice.id) ? "Saved" : "Save voice"}</p></button>)}</div><div className="mt-5 grid gap-2 rounded-lg border border-white/15 bg-white/5 p-4 md:grid-cols-[1fr_auto]"><input className={inputClass} value={cloneId} onChange={(event) => setCloneId(event.target.value)} placeholder="Paste your consented AssemblyAI clone voice ID" /><Button variant="outline" onClick={() => void createClone()} disabled={creatingVoice || !cloneId.trim()}>{creatingVoice ? <Loading /> : "Save clone ID"}</Button></div></section>{selected && <TestPanel api={api} agent={selected} onError={onError} />}</div>;
+  const deleteAgent = async (agent: Agent) => {
+    if (!window.confirm(`Permanently delete "${agent.name}" and its associated knowledge and call history?`)) return;
+    setDeletingId(agent.id);
+    onError(null);
+    try {
+      await api.deleteAgent(agent.id);
+      if (selected?.id === agent.id) onSelect("");
+      await onRefresh();
+    } catch (err) {
+      onError(readError(err));
+    } finally {
+      setDeletingId("");
+    }
+  };
+  return <div className="grid gap-6 xl:grid-cols-[1fr_1.25fr]"><section className={`${cardClass} p-5`}><div className="flex items-center justify-between"><h2 className="font-medium">Agent roster</h2><span className="rounded-full bg-white/10 px-2 py-1 text-xs text-zinc-200">{agents.length} active</span></div><div className="mt-4 space-y-2">{agents.map((agent) => <div key={agent.id} className={`flex items-center gap-2 rounded-lg border p-2 transition ${selected?.id === agent.id ? "border-white/40 bg-white/10" : "border-white/5 bg-black/10 hover:border-white/20"}`}><button onClick={() => onSelect(agent.id)} className="min-w-0 flex-1 p-2 text-left"><div className="flex justify-between gap-2"><span className="truncate font-medium">{agent.name}</span><span className="shrink-0 text-xs text-zinc-200">{agent.is_active ? "Live" : "Paused"}</span></div><p className="mt-1 truncate text-sm text-muted-foreground">{agent.voice_profile.display_name} · {agent.voice_profile.mode === "clone" ? "Cloned" : "Library"} voice</p></button><Button type="button" variant="ghost" size="sm" className="shrink-0 text-red-200 hover:text-red-100" aria-label={`Delete ${agent.name}`} title={`Delete ${agent.name}`} disabled={deletingId === agent.id} onClick={() => void deleteAgent(agent)}>{deletingId === agent.id ? <Loading /> : <Trash2 className="size-4" />}</Button></div>)}{!agents.length && <p className="rounded-lg border border-dashed border-white/10 p-6 text-center text-sm text-muted-foreground">Create your first agent on the right.</p>}</div></section><section className={`${cardClass} p-5`}><div className="flex items-center gap-2"><Sparkles className="size-4 text-zinc-200" /><h2 className="font-medium">{selected ? "Create another agent" : "Create your first agent"}</h2></div><form className="mt-5 space-y-4" onSubmit={submitAgent}><label className="block text-sm text-muted-foreground">Agent name<input className={`${inputClass} mt-1.5`} name="name" required placeholder="Dental front desk" /></label><label className="block text-sm text-muted-foreground">How should it help?<textarea className={`${inputClass} mt-1.5 min-h-28 resize-y`} name="prompt" required defaultValue="You are a helpful business assistant. Answer customer questions accurately, politely, and in a concise way." /></label><label className="block text-sm text-muted-foreground">Opening greeting<input className={`${inputClass} mt-1.5`} name="greeting" defaultValue="Thanks for calling. How can I help today?" /></label><div><p className="text-sm text-muted-foreground">Voice</p><select className={`${inputClass} mt-1.5`} value={voiceId || voices[0]?.id || ""} onChange={(event) => setVoiceId(event.target.value)} disabled={!voices.length}><option value="">Save a voice below first</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.display_name} · {voice.mode}</option>)}</select></div><Button className="w-full" disabled={creatingAgent}>{creatingAgent ? <Loading /> : <><Plus className="size-4" />Create agent</>}</Button></form></section><section className={`${cardClass} p-5 xl:col-span-2`}><div className="flex items-start gap-3"><Volume2 className="mt-0.5 size-5 text-zinc-200" /><div><h2 className="font-medium">AssemblyAI voices</h2><p className="mt-1 text-sm text-muted-foreground">Choose a library voice, or create a consented clone in the AssemblyAI dashboard and paste its returned voice ID here. Vocalic keeps only that ID in Neon.</p></div></div><div className="mt-5 grid gap-3 md:grid-cols-3 lg:grid-cols-5">{library.map((voice) => <button key={voice.id} onClick={() => void createLibraryVoice(voice)} disabled={creatingVoice} className="rounded-lg border border-white/10 bg-black/10 p-3 text-left hover:border-white/40"><p className="font-medium">{voice.name}</p><p className="mt-1 text-xs text-muted-foreground">{voice.language} · {voice.accent}</p><p className="mt-3 text-xs text-zinc-200">{voices.some((saved) => saved.provider_voice_id === voice.id) ? "Saved" : "Save voice"}</p></button>)}</div><div className="mt-5 grid gap-2 rounded-lg border border-white/15 bg-white/5 p-4 md:grid-cols-[1fr_auto]"><input className={inputClass} value={cloneId} onChange={(event) => setCloneId(event.target.value)} placeholder="Paste your consented AssemblyAI clone voice ID" /><Button variant="outline" onClick={() => void createClone()} disabled={creatingVoice || !cloneId.trim()}>{creatingVoice ? <Loading /> : "Save clone ID"}</Button></div>  </section>{selected && <TestPanel key={selected.id} api={api} agent={selected} onError={onError} />}</div>;
 }
 
 function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onError: (message: string | null) => void }) {
-  const [message, setMessage] = useState(""); const [messages, setMessages] = useState<Message[]>([]); const [working, setWorking] = useState(false);
-  const send = async (event: FormEvent) => { event.preventDefault(); if (!message.trim() || working) return; const question = message.trim(); const history = messages.map(({ role, content }) => ({ role, content })); setMessages((current) => [...current, { role: "user", content: question }]); setMessage(""); setWorking(true); onError(null); try { const result = await api.reply(agent.id, question, history); setMessages((current) => [...current, { role: "assistant", content: result.reply, sources: result.sources }]); const audioUrl = await api.speak(agent.id, result.reply); const player = new Audio(audioUrl); player.onended = () => URL.revokeObjectURL(audioUrl); void player.play().catch(() => undefined); } catch (err) { onError(readError(err)); } finally { setWorking(false); } };
-  return <section className={`${cardClass} p-5 xl:col-span-2`}><div className="flex items-center gap-2"><Radio className="size-4 text-zinc-200" /><h2 className="font-medium">Try {agent.name}</h2><span className="ml-auto text-xs text-muted-foreground">Answers play in the selected voice</span></div><div className="mt-4 max-h-72 space-y-3 overflow-auto pr-1">{!messages.length && <p className="rounded-lg bg-black/15 p-4 text-sm text-muted-foreground">Ask a test question. Upload business information in Knowledge to see grounded answers.</p>}{messages.map((item, index) => <div key={`${item.role}-${index}`} className={`max-w-[85%] rounded-lg px-4 py-3 text-sm leading-6 ${item.role === "user" ? "ml-auto bg-white text-zinc-950" : "bg-black/25 text-zinc-200"}`}><p>{item.content}</p>{item.sources?.length ? <p className="mt-2 border-t border-white/10 pt-2 text-xs text-zinc-200">Sources: {item.sources.join(", ")}</p> : null}</div>)}</div><form onSubmit={send} className="mt-4 flex gap-2"><input className={inputClass} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Ask a customer question…" /><Button disabled={working}>{working ? <Loading /> : <Send className="size-4" />}</Button></form></section>;
+  const [message, setMessage] = useState("");
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [working, setWorking] = useState(false);
+  const [voiceConnecting, setVoiceConnecting] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceFinishing, setVoiceFinishing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const [partialTranscript, setPartialTranscript] = useState("");
+  const messagesRef = useRef<Message[]>([]);
+  const voiceSessionRef = useRef<VoiceSession | null>(null);
+  const pendingVoiceRef = useRef<PendingVoiceAttempt | null>(null);
+  const voiceAttemptRef = useRef(0);
+  const voiceQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+
+  const appendMessage = (item: Message) => {
+    const next = [...messagesRef.current, item];
+    messagesRef.current = next;
+    setMessages(next);
+  };
+
+  const stopSpeech = () => {
+    const player = audioPlayerRef.current;
+    if (player) {
+      player.pause();
+      player.currentTime = 0;
+      if (player.src.startsWith("blob:")) URL.revokeObjectURL(player.src);
+      audioPlayerRef.current = null;
+    }
+    setSpeaking(false);
+  };
+
+  const interruptResponse = () => {
+    requestIdRef.current += 1;
+    activeRequestRef.current?.abort();
+    activeRequestRef.current = null;
+    stopSpeech();
+    setWorking(false);
+  };
+
+  const handleQuestion = async (question: string) => {
+    interruptResponse();
+    const requestId = requestIdRef.current;
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+    const history = messagesRef.current.map(({ role, content }) => ({ role, content }));
+    appendMessage({ role: "user", content: question });
+    setWorking(true);
+    onError(null);
+    try {
+      const result = await api.reply(agent.id, question, history, controller.signal);
+      if (requestId !== requestIdRef.current) return;
+      appendMessage({ role: "assistant", content: result.reply, sources: result.sources });
+      const audioUrl = await api.speak(agent.id, result.reply, controller.signal);
+      if (requestId !== requestIdRef.current) {
+        URL.revokeObjectURL(audioUrl);
+        return;
+      }
+      const player = new Audio(audioUrl);
+      audioPlayerRef.current = player;
+      setSpeaking(true);
+      player.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        if (audioPlayerRef.current === player) {
+          audioPlayerRef.current = null;
+          setSpeaking(false);
+        }
+      };
+      try {
+        await player.play();
+      } catch {
+        URL.revokeObjectURL(audioUrl);
+        if (audioPlayerRef.current === player) {
+          audioPlayerRef.current = null;
+          setSpeaking(false);
+        }
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) onError(readError(err));
+    } finally {
+      if (requestId === requestIdRef.current) {
+        activeRequestRef.current = null;
+        setWorking(false);
+      }
+    }
+  };
+
+  const enqueueVoiceQuestion = (question: string) => {
+    voiceQueueRef.current = voiceQueueRef.current.then(() => handleQuestion(question));
+  };
+
+  const startVoice = async () => {
+    const attempt = ++voiceAttemptRef.current;
+    const pending: PendingVoiceAttempt = { controller: new AbortController() };
+    pendingVoiceRef.current = pending;
+    setVoiceConnecting(true);
+    setVoiceStatus("Requesting microphone…");
+    setPartialTranscript("");
+    onError(null);
+    try {
+      const ensureCurrent = () => {
+        if (attempt !== voiceAttemptRef.current) throw new DOMException("Microphone session stopped.", "AbortError");
+      };
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      pending.stream = stream;
+      ensureCurrent();
+      const context = new AudioContext();
+      pending.context = context;
+      await context.resume();
+      ensureCurrent();
+      await context.audioWorklet.addModule(`${import.meta.env.BASE_URL}pcm16-worklet.js`);
+      ensureCurrent();
+      const { token } = await api.realtimeToken(agent.id, pending.controller.signal);
+      ensureCurrent();
+      const endpoint = new URL("wss://streaming.assemblyai.com/v3/ws");
+      endpoint.searchParams.set("sample_rate", String(context.sampleRate));
+      endpoint.searchParams.set("encoding", "pcm_s16le");
+      endpoint.searchParams.set("speech_model", "assemblyai-stt-3-7-realtime-agent");
+      endpoint.searchParams.set("min_turn_silence", "300");
+      endpoint.searchParams.set("max_turn_silence", "1200");
+      endpoint.searchParams.set("token", token);
+      const socket = new WebSocket(endpoint);
+      pending.socket = socket;
+      const currentSocket = socket;
+      const seenTurns = new Set<number>();
+      let opened = false;
+
+      socket.onmessage = (event) => {
+        if (attempt !== voiceAttemptRef.current) return;
+        let payload: RealtimeEvent;
+        try {
+          payload = JSON.parse(String(event.data)) as RealtimeEvent;
+        } catch {
+          onError("The live transcription service sent an invalid response.");
+          return;
+        }
+        if (payload.type === "Begin") {
+          setVoiceStatus("Listening — speak naturally.");
+        } else if (payload.type === "SpeechStarted") {
+          interruptResponse();
+          setVoiceStatus("Listening — speak naturally.");
+        } else if (payload.type === "Turn") {
+          const transcript = typeof payload.transcript === "string" ? payload.transcript.trim() : "";
+          if (!transcript) return;
+          if (payload.end_of_turn === true) {
+            setPartialTranscript("");
+            if (typeof payload.turn_order === "number") {
+              if (seenTurns.has(payload.turn_order)) return;
+              seenTurns.add(payload.turn_order);
+            }
+            enqueueVoiceQuestion(transcript);
+          } else {
+            setPartialTranscript(transcript);
+          }
+        } else if (payload.type === "Error") {
+          onError(typeof payload.error === "string" ? payload.error : "Live transcription failed.");
+          stopVoice();
+        }
+      };
+
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => {
+          opened = true;
+          resolve();
+        };
+        socket.onerror = () => {
+          if (!opened) reject(new Error("Could not connect to live transcription."));
+          else if (attempt === voiceAttemptRef.current) {
+            onError("The live transcription connection failed.");
+            stopVoice();
+          }
+        };
+        socket.onclose = () => {
+          const session = voiceSessionRef.current;
+          const ownsSession = session?.socket === currentSocket;
+          if (ownsSession) {
+            releaseVoiceAudio(session);
+            voiceSessionRef.current = null;
+          }
+          if (pendingVoiceRef.current?.socket === currentSocket) pendingVoiceRef.current = null;
+          if (attempt === voiceAttemptRef.current || ownsSession) {
+            setVoiceActive(false);
+            setVoiceFinishing(false);
+            setVoiceStatus(null);
+            setPartialTranscript("");
+          }
+          if (!opened) reject(new Error("The live transcription connection closed before starting."));
+        };
+      });
+      ensureCurrent();
+      if (socket.readyState !== WebSocket.OPEN) throw new Error("The live transcription connection closed before audio started.");
+
+      const source = context.createMediaStreamSource(stream);
+      const processor = new AudioWorkletNode(context, "pcm16-worklet", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1]
+      });
+      const mutedOutput = context.createGain();
+      mutedOutput.gain.value = 0;
+      source.connect(processor);
+      processor.connect(mutedOutput);
+      mutedOutput.connect(context.destination);
+      const session: VoiceSession = { socket, stream, context, source, processor, mutedOutput, audioReleased: false };
+      voiceSessionRef.current = session;
+      pendingVoiceRef.current = null;
+      processor.port.onmessage = (audioEvent: MessageEvent<ArrayBuffer>) => {
+        if (voiceSessionRef.current === session && socket.readyState === WebSocket.OPEN) {
+          socket.send(audioEvent.data);
+        }
+      };
+      setVoiceActive(true);
+      setVoiceStatus("Listening — speak naturally.");
+    } catch (err) {
+      const session = voiceSessionRef.current;
+      if (session && session.socket === pending.socket) {
+        releaseVoiceAudio(session);
+        voiceSessionRef.current = null;
+      } else {
+        pending.controller.abort();
+        pending.stream?.getTracks().forEach((track) => track.stop());
+        if (pending.context && pending.context.state !== "closed") void pending.context.close();
+      }
+      if (pending.socket && pending.socket.readyState !== WebSocket.CLOSED) pending.socket.close();
+      if (pendingVoiceRef.current === pending) pendingVoiceRef.current = null;
+      if (attempt === voiceAttemptRef.current) {
+        setVoiceStatus(null);
+        setVoiceActive(false);
+        if (!pending.controller.signal.aborted) onError(readError(err));
+      }
+    } finally {
+      if (attempt === voiceAttemptRef.current) setVoiceConnecting(false);
+    }
+  };
+
+  const stopVoice = () => {
+    voiceAttemptRef.current += 1;
+    const pending = pendingVoiceRef.current;
+    pendingVoiceRef.current = null;
+    if (pending) {
+      pending.controller.abort();
+      pending.stream?.getTracks().forEach((track) => track.stop());
+      if (pending.context && pending.context.state !== "closed") void pending.context.close();
+      if (pending.socket && pending.socket.readyState !== WebSocket.CLOSED) pending.socket.close();
+    }
+    const session = voiceSessionRef.current;
+    if (!session) {
+      setVoiceConnecting(false);
+      setVoiceFinishing(false);
+      setVoiceStatus(null);
+      setPartialTranscript("");
+      return;
+    }
+    releaseVoiceAudio(session);
+    setVoiceActive(false);
+    setVoiceFinishing(true);
+    setVoiceStatus("Finishing your turn…");
+    if (session.socket.readyState === WebSocket.OPEN) {
+      session.socket.send(JSON.stringify({ type: "Terminate" }));
+      window.setTimeout(() => {
+        if (session.socket.readyState !== WebSocket.CLOSED) session.socket.close();
+      }, 2000);
+    } else {
+      session.socket.close();
+    }
+  };
+
+  useEffect(() => () => {
+    voiceAttemptRef.current += 1;
+    activeRequestRef.current?.abort();
+    pendingVoiceRef.current?.controller.abort();
+    pendingVoiceRef.current?.stream?.getTracks().forEach((track) => track.stop());
+    if (pendingVoiceRef.current?.context && pendingVoiceRef.current.context.state !== "closed") {
+      void pendingVoiceRef.current.context.close();
+    }
+    if (pendingVoiceRef.current?.socket && pendingVoiceRef.current.socket.readyState !== WebSocket.CLOSED) {
+      pendingVoiceRef.current.socket.close();
+    }
+    const session = voiceSessionRef.current;
+    if (session) {
+      releaseVoiceAudio(session);
+      session.socket.close();
+      voiceSessionRef.current = null;
+    }
+    stopSpeech();
+  }, [agent.id]);
+
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    const question = message.trim();
+    if (!question) return;
+    setMessage("");
+    stopVoice();
+    interruptResponse();
+    await handleQuestion(question);
+  };
+
+  const microphoneUnavailable = !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode;
+  const stopConversation = () => {
+    interruptResponse();
+    stopVoice();
+  };
+
+  return (
+    <section className={`${cardClass} p-5 xl:col-span-2`}>
+      <div className="flex items-center gap-2">
+        <Radio className="size-4 text-zinc-200" />
+        <h2 className="font-medium">Try {agent.name}</h2>
+        <span className="ml-auto text-xs text-muted-foreground">Speak or type; replies use the selected voice</span>
+      </div>
+      <div className="mt-4 flex items-center gap-4 rounded-lg border border-white/5 bg-black/15 px-4 py-2">
+        <VoiceVisualizer speaking={speaking} />
+        <div>
+          <p className="text-sm font-medium">{speaking ? "Agent speaking" : voiceActive ? "Listening for you" : working ? "Preparing a reply" : "Ready to talk"}</p>
+          <p className="mt-1 text-xs text-muted-foreground">Interrupt by speaking; the agent stops and listens for your next turn.</p>
+        </div>
+      </div>
+      <div className="mt-4 max-h-72 space-y-3 overflow-auto pr-1">
+        {!messages.length && <p className="rounded-lg bg-black/15 p-4 text-sm text-muted-foreground">Ask a question or start the microphone. Upload business information in Knowledge to ground answers.</p>}
+        {messages.map((item, index) => (
+          <div key={`${item.role}-${index}`} className={`max-w-[85%] rounded-lg px-4 py-3 text-sm leading-6 ${item.role === "user" ? "ml-auto bg-white text-zinc-950" : "bg-black/25 text-zinc-200"}`}>
+            <p>{item.content}</p>
+            {item.sources?.length ? <p className="mt-2 border-t border-white/10 pt-2 text-xs text-zinc-200">Sources: {item.sources.join(", ")}</p> : null}
+          </div>
+        ))}
+        {partialTranscript && <p className="text-sm italic text-muted-foreground">Hearing: {partialTranscript}</p>}
+      </div>
+      <form onSubmit={send} className="mt-4 flex gap-2">
+        <input className={inputClass} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Type a question and press Enter…" />
+        <Button aria-label="Send question" disabled={!message.trim()}><Send className="size-4" /></Button>
+      </form>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          variant={voiceActive ? "danger" : "outline"}
+          onClick={() => voiceActive ? stopVoice() : void startVoice()}
+          disabled={voiceConnecting || voiceFinishing || microphoneUnavailable}
+        >
+          <Mic2 className="size-4" />
+          {voiceConnecting ? "Connecting…" : voiceFinishing ? "Finishing…" : voiceActive ? "Stop microphone" : "Talk to agent"}
+        </Button>
+        <Button type="button" variant="outline" onClick={stopConversation} disabled={!working && !speaking && !voiceActive && !voiceConnecting && !voiceFinishing}>
+          <Square className="size-3" />Stop conversation
+        </Button>
+        {working && <span className="text-sm text-muted-foreground">Generating reply…</span>}
+        {voiceStatus && <span className="text-sm text-muted-foreground">{voiceStatus}</span>}
+        {microphoneUnavailable && <span className="text-sm text-muted-foreground">Microphone streaming needs a browser with AudioWorklet support.</span>}
+      </div>
+    </section>
+  );
 }
 
-function KnowledgeView({ api, selected, onError }: { api: VocalicApi; selected?: Agent; onError: (message: string | null) => void }) {
-  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]); const [uploading, setUploading] = useState(false); const [loadedFor, setLoadedFor] = useState("");
-  const load = async () => { if (!selected) return; try { const result = await api.knowledge(selected.id); setDocuments(result); setLoadedFor(selected.id); } catch (err) { onError(readError(err)); } };
+function VoiceVisualizer({ speaking }: { speaking: boolean }) {
+  return (
+    <div className="voice-cube-stage" aria-hidden="true">
+      <div className="voice-cube-grid" data-speaking={speaking}>
+        {Array.from({ length: 49 }, (_, index) => {
+          const row = Math.floor(index / 7);
+          const column = index % 7;
+          const delay = (row * 2 + Math.abs(row - column)) * 55;
+          return <span key={index} className="voice-cube" style={{ animationDelay: `${delay}ms` }} />;
+        })}
+      </div>
+    </div>
+  );
+}
+
+function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi; selected?: Agent; onError: (message: string | null) => void; onRefresh: () => Promise<void> }) {
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [loadedFor, setLoadedFor] = useState("");
+  const [prompt, setPrompt] = useState(selected?.system_prompt ?? "");
+  const [savingPrompt, setSavingPrompt] = useState(false);
+  const load = async () => {
+    if (!selected) return;
+    try {
+      const result = await api.knowledge(selected.id);
+      setDocuments(result);
+      setLoadedFor(selected.id);
+    } catch (err) {
+      onError(readError(err));
+    }
+  };
   useEffect(() => { void load(); }, [selected?.id]);
-  const upload = async (file?: File) => { if (!selected || !file) return; setUploading(true); onError(null); try { await api.uploadKnowledge(selected.id, file); await load(); } catch (err) { onError(readError(err)); } finally { setUploading(false); } };
+  useEffect(() => { setPrompt(selected?.system_prompt ?? ""); }, [selected?.id, selected?.system_prompt]);
+  const upload = async (file?: File) => {
+    if (!selected || !file) return;
+    setUploading(true);
+    onError(null);
+    try {
+      await api.uploadKnowledge(selected.id, file);
+      await load();
+    } catch (err) {
+      onError(readError(err));
+    } finally {
+      setUploading(false);
+    }
+  };
+  const savePrompt = async () => {
+    if (!selected) return;
+    setSavingPrompt(true);
+    onError(null);
+    try {
+      await api.updateAgent(selected.id, { system_prompt: prompt.trim() });
+      await onRefresh();
+    } catch (err) {
+      onError(readError(err));
+    } finally {
+      setSavingPrompt(false);
+    }
+  };
   if (!selected) return <EmptyState icon={Bot} title="Create an agent first" text="Knowledge is attached to a specific agent, so its answers stay on-brand and scoped to the right business." />;
-  return <div className="grid gap-6 lg:grid-cols-[.8fr_1.2fr]"><section className={`${cardClass} p-6`}><FileUp className="size-6 text-zinc-200" /><h2 className="mt-4 text-xl font-semibold">Ground {selected.name} in real information</h2><p className="mt-2 leading-6 text-muted-foreground">Add service menus, prices, policies, FAQs, spreadsheets, or screenshots. Relevant sections are selected for each reply.</p><label className="mt-6 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-white/30 bg-white/5 p-5 text-sm text-white hover:bg-white/10"><input className="sr-only" type="file" accept=".pdf,.docx,.xlsx,.xlsm,.csv,.tsv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff" onChange={(event) => void upload(event.target.files?.[0])} /><FileUp className="size-4" />{uploading ? "Extracting knowledge…" : "Choose a file or image"}</label><p className="mt-3 text-xs leading-5 text-muted-foreground">PDF, DOCX, CSV/Excel, TXT/Markdown, PNG/JPG/WebP · 10 MB per file. Images are OCR’d locally; install Tesseract on the API server.</p></section><section className={`${cardClass} p-5`}><div className="flex items-center justify-between"><div><h2 className="font-medium">{selected.name}’s sources</h2><p className="mt-1 text-sm text-muted-foreground">{loadedFor === selected.id ? `${documents.length} indexed file${documents.length === 1 ? "" : "s"}` : "Loading…"}</p></div><Button variant="ghost" size="sm" onClick={() => void load()}>Refresh</Button></div><div className="mt-5 space-y-2">{documents.map((document) => <div key={document.id} className="flex items-center gap-3 rounded-lg border border-white/5 bg-black/10 p-3"><div className="rounded-md bg-white/10 p-2"><Check className="size-4 text-zinc-200" /></div><div className="min-w-0"><p className="truncate text-sm font-medium">{document.filename}</p><p className="mt-0.5 text-xs text-muted-foreground">{document.extraction_method} · {formatBytes(document.size_bytes)}</p></div></div>)}{!documents.length && <p className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-muted-foreground">No knowledge files yet.</p>}</div></section></div>;
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <section className={`${cardClass} p-6`}>
+        <h2 className="text-xl font-semibold">Instructions for {selected.name}</h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">Saved instructions are included with every answer alongside the agent’s knowledge.</p>
+        <textarea
+          className={`${inputClass} mt-4 min-h-40 resize-y`}
+          value={prompt}
+          maxLength={12000}
+          onChange={(event) => setPrompt(event.target.value)}
+          aria-label="Saved agent instructions"
+        />
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <span className="text-xs text-muted-foreground">{prompt.length}/12000 characters</span>
+          <Button
+            type="button"
+            onClick={() => void savePrompt()}
+            disabled={savingPrompt || prompt.trim().length < 10 || prompt.trim() === selected.system_prompt.trim()}
+          >
+            {savingPrompt ? <Loading /> : "Save instructions"}
+          </Button>
+        </div>
+      </section>
+      <section className={`${cardClass} p-6`}>
+        <FileUp className="size-6 text-zinc-200" />
+        <h2 className="mt-4 text-xl font-semibold">Add knowledge for {selected.name}</h2>
+        <p className="mt-2 leading-6 text-muted-foreground">Upload supported documents, spreadsheets, images, or video. Video uploads are transcribed from their audio track.</p>
+        <label className="mt-6 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-white/30 bg-white/5 p-5 text-sm text-white hover:bg-white/10">
+          <input
+            className="sr-only"
+            type="file"
+            accept=".pdf,.docx,.xlsx,.xlsm,.csv,.tsv,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff,.mp4,.mov,.webm,.m4v"
+            onChange={(event) => void upload(event.target.files?.[0])}
+          />
+          <FileUp className="size-4" />{uploading ? "Extracting knowledge…" : "Choose a file"}
+        </label>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">PDF, DOCX, CSV/TSV, XLSX, TXT/MD, images, MP4/MOV/WebM/M4V · 10 MB per file. Images use local Tesseract OCR.</p>
+      </section>
+      <section className={`${cardClass} p-5 lg:col-span-2`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="font-medium">{selected.name}’s sources</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{loadedFor === selected.id ? `${documents.length} indexed file${documents.length === 1 ? "" : "s"}` : "Loading…"}</p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void load()}>Refresh</Button>
+        </div>
+        <div className="mt-5 space-y-2">
+          {documents.map((document) => (
+            <div key={document.id} className="flex items-center gap-3 rounded-lg border border-white/5 bg-black/10 p-3">
+              <div className="rounded-md bg-white/10 p-2"><Check className="size-4 text-zinc-200" /></div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{document.filename}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{document.extraction_method} · {formatBytes(document.size_bytes)}</p>
+              </div>
+            </div>
+          ))}
+          {!documents.length && <p className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-muted-foreground">No knowledge files yet.</p>}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function PhoneView({ api, selected, onError }: { api: VocalicApi; selected?: Agent; onError: (message: string | null) => void }) {

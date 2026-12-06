@@ -37,3 +37,40 @@ body {
 }
 #root { min-height: 100vh; }
 button, input, textarea, select { font: inherit; }
+
+.voice-cube-stage {
+  display: grid;
+  width: 136px;
+  height: 112px;
+  place-items: center;
+  perspective: 600px;
+}
+.voice-cube-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 10px);
+  gap: 5px;
+  transform: rotateX(54deg) rotateZ(45deg);
+  transform-style: preserve-3d;
+}
+.voice-cube {
+  width: 10px;
+  height: 10px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  background: linear-gradient(135deg, rgba(255, 255, 255, .65), rgba(255, 255, 255, .12));
+  box-shadow: 0 2px 8px rgba(255, 255, 255, .12);
+  opacity: .25;
+  transform: translateZ(0) scale(.8);
+  animation: voice-cube-wave 1.15s ease-in-out infinite;
+  animation-play-state: paused;
+}
+.voice-cube-grid[data-speaking="true"] .voice-cube {
+  animation-play-state: running;
+}
+@keyframes voice-cube-wave {
+  0%, 100% { opacity: .25; transform: translateZ(0) scale(.8); }
+  50% { opacity: 1; transform: translateZ(28px) scale(1.08); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-cube { animation: none; }
+  .voice-cube-grid[data-speaking="true"] .voice-cube { opacity: .8; }
+}
