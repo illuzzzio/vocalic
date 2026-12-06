@@ -237,6 +237,31 @@ async def list_knowledge(
     )
 
 
+@app.delete(
+    f"{settings.api_prefix}/agents/{{agent_id}}/knowledge/{{document_id}}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_knowledge_document(
+    agent_id: UUID,
+    document_id: UUID,
+    user: CurrentUser = Depends(require_user),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    await _owned_agent(session, user, agent_id)
+    document = await session.scalar(
+        select(KnowledgeDocument).where(
+            KnowledgeDocument.id == document_id,
+            KnowledgeDocument.agent_id == agent_id,
+            KnowledgeDocument.owner_id == user.id,
+        )
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found.")
+    await session.delete(document)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.post(f"{settings.api_prefix}/knowledge/upload", response_model=KnowledgeDocumentRead, status_code=status.HTTP_201_CREATED)
 async def upload_knowledge(
     agent_id: UUID = Form(...),

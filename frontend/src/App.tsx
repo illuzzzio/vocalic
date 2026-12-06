@@ -1,6 +1,7 @@
 import { Show, SignInButton, UserButton, useAuth } from "@clerk/react";
 import { Bot, Check, ChevronRight, CircleHelp, Copy, FileUp, Headphones, LoaderCircle, Mic2, PhoneCall, Plus, Radio, Send, Sparkles, Square, Trash2, Volume2 } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import type * as THREE from "three";
 import { Button } from "@/components/button";
 import { Agent, ApiError, KnowledgeDocument, LibraryVoice, VocalicApi, VoiceProfile } from "@/lib/api";
 
@@ -30,8 +31,8 @@ type RealtimeEvent = {
   error?: string;
 };
 
-const inputClass = "w-full rounded-md border bg-black/20 px-3 py-2 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-white/70";
-const cardClass = "rounded-xl border border-white/10 bg-card/90 shadow-2xl shadow-black/20";
+const inputClass = "w-full rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm text-white outline-none placeholder:text-zinc-500 transition focus:border-white/50 focus:ring-2 focus:ring-white/10";
+const cardClass = "rounded-2xl border border-white/10 bg-black/60 shadow-[0_24px_70px_-38px_rgba(255,255,255,.2)] backdrop-blur-xl";
 
 function Loading() { return <LoaderCircle className="size-4 animate-spin" />; }
 function ErrorNote({ message }: { message: string | null }) { return message ? <p className="rounded-md border border-red-400/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">{message}</p> : null; }
@@ -57,7 +58,7 @@ function SetupScreen() {
 }
 
 function Landing() {
-  return <main className="grid min-h-screen place-items-center p-6"><section className="max-w-xl text-center"><Logo centered /><p className="mt-8 text-sm font-medium uppercase tracking-[.2em] text-zinc-200">Always-on conversations</p><h1 className="mt-4 text-4xl font-semibold tracking-tight md:text-6xl">A voice agent that sounds like <span className="text-zinc-200">your business.</span></h1><p className="mx-auto mt-5 max-w-lg text-lg leading-8 text-muted-foreground">Build an AssemblyAI-powered agent, ground it in your documents, and let it answer the calls your team misses.</p><SignInButton mode="modal"><Button size="lg" className="mt-8">Enter workspace <ChevronRight className="size-4" /></Button></SignInButton></section></main>;
+  return <main className="grid min-h-screen place-items-center p-6"><section className="max-w-xl text-center"><Logo centered /><p className="mt-8 text-sm font-medium uppercase tracking-[.2em] text-zinc-300">Always-on conversations</p><h1 className="mt-4 text-4xl font-semibold tracking-tight md:text-6xl">A voice agent that sounds like <span className="bg-gradient-to-r from-white via-zinc-300 to-zinc-500 bg-clip-text text-transparent">your business.</span></h1><p className="mx-auto mt-5 max-w-lg text-lg leading-8 text-muted-foreground">Build an AssemblyAI-powered agent, ground it in your documents, and let it answer the calls your team misses.</p><SignInButton mode="modal"><Button size="lg" className="mt-8">Enter workspace <ChevronRight className="size-4" /></Button></SignInButton></section></main>;
 }
 
 function Dashboard() {
@@ -86,7 +87,7 @@ function Dashboard() {
 
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[248px_1fr]">
-      <aside className="flex border-b border-white/10 bg-black/25 p-4 lg:min-h-screen lg:flex-col lg:border-b-0 lg:border-r">
+      <aside className="flex border-b border-white/10 bg-black/80 p-4 backdrop-blur-xl lg:min-h-screen lg:flex-col lg:border-b-0 lg:border-r">
         <Logo />
         <nav className="ml-auto flex gap-1 lg:ml-0 lg:mt-10 lg:flex-col">
           {([
@@ -97,7 +98,7 @@ function Dashboard() {
             <button
               key={id}
               onClick={() => setView(id)}
-              className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${view === id ? "bg-white/10 text-zinc-200" : "text-muted-foreground hover:bg-white/5 hover:text-white"}`}
+              className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition ${view === id ? "bg-white/10 text-white shadow-inner shadow-white/5" : "text-muted-foreground hover:bg-white/5 hover:text-white"}`}
             >
               <Icon className="size-4" />{label}
             </button>
@@ -110,7 +111,7 @@ function Dashboard() {
       <main className="mx-auto w-full max-w-7xl p-5 md:p-8">
         <header className="mb-8 flex items-end justify-between">
           <div>
-            <p className="text-sm font-medium text-zinc-200">Vocalic workspace</p>
+            <p className="text-sm font-medium text-zinc-300">Vocalic workspace</p>
             <h1 className="mt-1 text-2xl font-semibold">{title}</h1>
           </div>
           {loading && <Loading />}
@@ -610,23 +611,181 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
 }
 
 function VoiceVisualizer({ speaking }: { speaking: boolean }) {
-  return (
-    <div className="voice-cube-stage" aria-hidden="true">
-      <div className="voice-cube-grid" data-speaking={speaking}>
-        {Array.from({ length: 49 }, (_, index) => {
-          const row = Math.floor(index / 7);
-          const column = index % 7;
-          const delay = (row * 2 + Math.abs(row - column)) * 55;
-          return <span key={index} className="voice-cube" style={{ animationDelay: `${delay}ms` }} />;
-        })}
+  const stageRef = useRef<HTMLDivElement>(null);
+  const speakingRef = useRef(speaking);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
+
+  useEffect(() => {
+    speakingRef.current = speaking;
+  }, [speaking]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    let disposed = false;
+    let cleanupScene: (() => void) | undefined;
+
+    const initialize = async () => {
+      const {
+        ACESFilmicToneMapping,
+        BoxGeometry,
+        CircleGeometry,
+        Clock,
+        Color,
+        DirectionalLight,
+        Group,
+        HemisphereLight,
+        Mesh,
+        MeshBasicMaterial,
+        MeshStandardMaterial,
+        PerspectiveCamera,
+        PointLight,
+        Scene,
+        SRGBColorSpace,
+        WebGLRenderer
+      } = await import("three");
+      if (disposed) return;
+
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new WebGLRenderer({ alpha: true, antialias: true });
+      } catch (error) {
+        console.error("Could not initialize the 3D voice visualizer.", error);
+        if (!disposed) setWebglUnavailable(true);
+        return;
+      }
+
+      const scene = new Scene();
+      const camera = new PerspectiveCamera(36, 1, 0.1, 40);
+      camera.position.set(4.8, 6.2, 7.3);
+      camera.lookAt(0, 0.18, 0);
+
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.outputColorSpace = SRGBColorSpace;
+      renderer.toneMapping = ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.setClearColor(0x000000, 0);
+      stage.appendChild(renderer.domElement);
+
+      scene.add(new HemisphereLight(0xffffff, 0x161616, 2.2));
+      const keyLight = new DirectionalLight(0xffffff, 3.2);
+      keyLight.position.set(4, 8, 5);
+      scene.add(keyLight);
+      const accentLight = new PointLight(0xbdbdbd, 15, 10);
+      accentLight.position.set(-3, 2, -2);
+      scene.add(accentLight);
+
+      const grid = new Group();
+      scene.add(grid);
+      const geometry = new BoxGeometry(0.34, 0.34, 0.34);
+      const cubes: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>[] = [];
+      for (let row = 0; row < 7; row += 1) {
+        for (let column = 0; column < 7; column += 1) {
+          const brightness = 0.36 + ((row + column) / 12) * 0.5;
+          const color = new Color().setHSL(0, 0, brightness);
+          const material = new MeshStandardMaterial({
+            color,
+            emissive: color,
+            emissiveIntensity: 0.2,
+            metalness: 0.35,
+            roughness: 0.28
+          });
+          const cube = new Mesh(geometry, material);
+          cube.position.set((column - 3) * 0.49, 0.18, (row - 3) * 0.49);
+          cube.userData.row = row;
+          cube.userData.column = column;
+          cube.userData.phase = (row * 2 + column) * 0.17;
+          grid.add(cube);
+          cubes.push(cube);
+        }
+      }
+
+      const halo = new Mesh(
+        new CircleGeometry(2.35, 64),
+        new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.07, depthWrite: false })
+      );
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.y = -0.035;
+      scene.add(halo);
+
+      const resize = () => {
+        const width = Math.max(stage.clientWidth, 1);
+        const height = Math.max(stage.clientHeight, 1);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        renderer.setSize(width, height, false);
+      };
+      const resizeObserver = new ResizeObserver(resize);
+      resizeObserver.observe(stage);
+      resize();
+
+      const clock = new Clock();
+      let animationFrame = 0;
+      const animate = () => {
+        animationFrame = window.requestAnimationFrame(animate);
+        const elapsed = clock.getElapsedTime();
+        const active = speakingRef.current;
+        const pace = active ? 3.1 : 0.8;
+        grid.rotation.y = Math.sin(elapsed * 0.2) * 0.12;
+        for (const cube of cubes) {
+          const row = cube.userData.row as number;
+          const column = cube.userData.column as number;
+          const phase = cube.userData.phase as number;
+          const wave = Math.sin(elapsed * pace - (row + column) * 0.62 + phase);
+          cube.position.y = 0.18 + (active ? (wave + 1) * 0.31 : (wave + 1) * 0.025);
+          cube.scale.y = active ? 0.72 + ((wave + 1) / 2) * 0.62 : 0.8;
+          cube.rotation.x = active ? Math.sin(elapsed + phase) * 0.08 : 0;
+          cube.material.emissiveIntensity = active ? 0.58 : 0.2;
+        }
+        halo.material.opacity = active ? 0.12 + (Math.sin(elapsed * 2.4) + 1) * 0.035 : 0.07;
+        renderer.render(scene, camera);
+      };
+      animate();
+
+      cleanupScene = () => {
+        window.cancelAnimationFrame(animationFrame);
+        resizeObserver.disconnect();
+        geometry.dispose();
+        halo.geometry.dispose();
+        halo.material.dispose();
+        for (const cube of cubes) cube.material.dispose();
+        renderer.dispose();
+        renderer.domElement.remove();
+      };
+    };
+
+    void initialize().catch((error: unknown) => {
+      console.error("Could not load the 3D voice visualizer.", error);
+      if (!disposed) setWebglUnavailable(true);
+    });
+
+    return () => {
+      disposed = true;
+      cleanupScene?.();
+    };
+  }, []);
+
+  if (webglUnavailable) {
+    return (
+      <div className="voice-cube-stage" aria-hidden="true">
+        <div className="voice-fallback-grid" data-speaking={speaking}>
+          {Array.from({ length: 25 }, (_, index) => (
+            <span key={index} className="voice-fallback-cube" style={{ animationDelay: `${index * 35}ms` }} />
+          ))}
+        </div>
       </div>
-    </div>
+    );
+  }
+
+  return (
+    <div ref={stageRef} className="voice-cube-stage" aria-hidden="true" />
   );
 }
 
 function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi; selected?: Agent; onError: (message: string | null) => void; onRefresh: () => Promise<void> }) {
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [deletingDocumentId, setDeletingDocumentId] = useState("");
   const [loadedFor, setLoadedFor] = useState("");
   const [prompt, setPrompt] = useState(selected?.system_prompt ?? "");
   const [savingPrompt, setSavingPrompt] = useState(false);
@@ -653,6 +812,19 @@ function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi;
       onError(readError(err));
     } finally {
       setUploading(false);
+    }
+  };
+  const deleteDocument = async (document: KnowledgeDocument) => {
+    if (!selected || !window.confirm(`Delete "${document.filename}" and remove it from this agent's knowledge?`)) return;
+    setDeletingDocumentId(document.id);
+    onError(null);
+    try {
+      await api.deleteKnowledge(selected.id, document.id);
+      setDocuments((current) => current.filter((item) => item.id !== document.id));
+    } catch (err) {
+      onError(readError(err));
+    } finally {
+      setDeletingDocumentId("");
     }
   };
   const savePrompt = async () => {
@@ -726,6 +898,18 @@ function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi;
                 <p className="truncate text-sm font-medium">{document.filename}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">{document.extraction_method} · {formatBytes(document.size_bytes)}</p>
               </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="ml-auto shrink-0 text-red-200 hover:text-red-100"
+                aria-label={`Delete ${document.filename}`}
+                title={`Delete ${document.filename}`}
+                disabled={Boolean(deletingDocumentId)}
+                onClick={() => void deleteDocument(document)}
+              >
+                {deletingDocumentId === document.id ? <Loading /> : <Trash2 className="size-4" />}
+              </Button>
             </div>
           ))}
           {!documents.length && <p className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-muted-foreground">No knowledge files yet.</p>}
@@ -736,12 +920,79 @@ function KnowledgeView({ api, selected, onError, onRefresh }: { api: VocalicApi;
 }
 
 function PhoneView({ api, selected, onError }: { api: VocalicApi; selected?: Agent; onError: (message: string | null) => void }) {
-  const [connection, setConnection] = useState<{ voice_webhook_url: string; instructions: string } | null>(null); const [phoneSid, setPhoneSid] = useState(""); const [working, setWorking] = useState(false);
+  const [connection, setConnection] = useState<{ voice_webhook_url: string; instructions: string } | null>(null);
+  const [phoneSid, setPhoneSid] = useState("");
+  const [working, setWorking] = useState(false);
   const load = async () => { if (!selected) return; setWorking(true); try { setConnection(await api.phoneConnection(selected.id)); } catch (err) { onError(readError(err)); } finally { setWorking(false); } };
   useEffect(() => { setConnection(null); void load(); }, [selected?.id]);
   const configure = async () => { if (!selected || !phoneSid.trim()) return; setWorking(true); try { const result = await api.configurePhone(selected.id, phoneSid.trim()); setConnection({ voice_webhook_url: result.voice_webhook_url, instructions: "Twilio is now pointed to this agent." }); } catch (err) { onError(readError(err)); } finally { setWorking(false); } };
   if (!selected) return <EmptyState icon={PhoneCall} title="Create an agent first" text="Then give it a phone route that activates when your team misses a call." />;
-  return <div className="grid gap-6 lg:grid-cols-[1.1fr_.9fr]"><section className={`${cardClass} p-6`}><div className="flex items-center gap-3"><div className="rounded-lg bg-white/10 p-3"><PhoneCall className="size-5 text-zinc-200" /></div><div><h2 className="font-semibold">Missed calls, covered</h2><p className="text-sm text-muted-foreground">{selected.name} on the line</p></div></div><ol className="mt-7 space-y-5 text-sm"><li className="flex gap-3"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">1</span><span>Buy or use a voice-enabled Twilio number.</span></li><li className="flex gap-3"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">2</span><span>Set your business carrier/PBX to <b className="font-medium text-white">conditionally forward unanswered calls</b> to that Twilio number.</span></li><li className="flex gap-3"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">3</span><span>Set the Twilio number’s incoming-call webhook to the secure endpoint below, or configure a number in this account directly.</span></li></ol></section><section className={`${cardClass} p-5`}><h2 className="font-medium">Twilio connection</h2><p className="mt-1 text-sm text-muted-foreground">Use a public HTTPS API URL. Webhooks are validated with your Twilio auth token.</p><div className="mt-5 rounded-lg border border-white/10 bg-black/30 p-3"><p className="break-all font-mono text-xs leading-5 text-zinc-200">{working && !connection ? "Preparing endpoint…" : connection?.voice_webhook_url ?? "Set PUBLIC_BASE_URL on the API"}</p><Button variant="ghost" size="sm" className="mt-2" onClick={() => connection && void navigator.clipboard.writeText(connection.voice_webhook_url)}><Copy className="size-3" />Copy URL</Button></div><p className="mt-3 text-xs leading-5 text-muted-foreground">{connection?.instructions}</p><div className="mt-6 border-t border-white/10 pt-5"><label className="text-sm text-muted-foreground">Twilio IncomingPhoneNumber SID (optional)<input className={`${inputClass} mt-1.5`} value={phoneSid} onChange={(event) => setPhoneSid(event.target.value)} placeholder="PN…" /></label><Button variant="outline" className="mt-3 w-full" onClick={() => void configure()} disabled={working || !phoneSid.trim()}>{working ? <Loading /> : "Configure Twilio number"}</Button></div></section></div>;
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1.1fr_.9fr]">
+      <section className={`${cardClass} p-6`}>
+        <div className="flex items-center gap-3">
+          <div className="rounded-xl border border-white/10 bg-white/[.06] p-3">
+            <PhoneCall className="size-5 text-zinc-200" />
+          </div>
+          <div>
+            <h2 className="font-semibold">Test your voice agent</h2>
+            <p className="text-sm text-muted-foreground">{selected.name} is ready for calls</p>
+          </div>
+        </div>
+        <ol className="mt-7 space-y-5 text-sm leading-6">
+          <li className="flex gap-3">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">1</span>
+            <span>Connect a voice-enabled Twilio number below, then call that Twilio number from your mobile.</span>
+          </li>
+          <li className="flex gap-3">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">2</span>
+            <span>Use the public HTTPS address of your API for <code className="text-zinc-200">PUBLIC_BASE_URL</code>. For local testing, expose the API with an HTTPS tunnel.</span>
+          </li>
+          <li className="flex gap-3">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-white text-xs font-bold text-zinc-950">3</span>
+            <span>For a business line, set conditional forwarding for unanswered calls to your Twilio number.</span>
+          </li>
+        </ol>
+      </section>
+      <section className={`${cardClass} p-5`}>
+        <h2 className="font-medium">Twilio number setup</h2>
+        <p className="mt-1 text-sm text-muted-foreground">The webhook below connects incoming calls to this agent. Keep your Twilio auth token server-side.</p>
+        <div className="mt-5 rounded-xl border border-white/10 bg-white/[.035] p-3">
+          <p className="text-xs font-medium uppercase tracking-wide text-zinc-400">Voice webhook · HTTP POST</p>
+          <p className="mt-2 break-all font-mono text-xs leading-5 text-white">
+            {working && !connection ? "Preparing endpoint…" : connection?.voice_webhook_url ?? "Set PUBLIC_BASE_URL on the API"}
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2"
+            onClick={() => connection && void navigator.clipboard.writeText(connection.voice_webhook_url)}
+          >
+            <Copy className="size-3" />Copy webhook URL
+          </Button>
+        </div>
+        <p className="mt-3 text-xs leading-5 text-muted-foreground">{connection?.instructions}</p>
+        <div className="mt-6 border-t border-white/10 pt-5">
+          <label className="text-sm text-muted-foreground">
+            Twilio Phone Number SID
+            <input
+              className={`${inputClass} mt-1.5`}
+              value={phoneSid}
+              onChange={(event) => setPhoneSid(event.target.value)}
+              placeholder="PN…"
+              autoComplete="off"
+            />
+          </label>
+          <p className="mt-2 text-xs leading-5 text-muted-foreground">
+            Find the <code className="text-zinc-200">PN…</code> SID under Twilio Console → Phone Numbers → Active Numbers → select your number. Enter the SID here, not the webhook URL.
+          </p>
+          <Button variant="outline" className="mt-3 w-full" onClick={() => void configure()} disabled={working || !phoneSid.trim()}>
+            {working ? <Loading /> : "Configure Twilio number"}
+          </Button>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function EmptyState({ icon: Icon, title, text }: { icon: typeof Bot; title: string; text: string }) { return <section className={`${cardClass} grid min-h-80 place-items-center p-8 text-center`}><div><Icon className="mx-auto size-7 text-zinc-200" /><h2 className="mt-4 text-xl font-semibold">{title}</h2><p className="mx-auto mt-2 max-w-md text-muted-foreground">{text}</p></div></section>; }

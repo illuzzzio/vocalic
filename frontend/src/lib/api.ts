@@ -67,6 +67,9 @@ export class VocalicApi {
   }
   deleteAgent(id: string) { return this.request<void>(`/api/agents/${id}`, { method: "DELETE" }); }
   knowledge(agentId: string) { return this.request<KnowledgeDocument[]>(`/api/agents/${agentId}/knowledge`); }
+  deleteKnowledge(agentId: string, documentId: string) {
+    return this.request<void>(`/api/agents/${agentId}/knowledge/${documentId}`, { method: "DELETE" });
+  }
   realtimeToken(agentId: string, signal?: AbortSignal) { return this.request<{ token: string }>(`/api/agents/${agentId}/realtime-token`, { method: "POST", signal }); }
   uploadKnowledge(agentId: string, file: File) {
     const body = new FormData(); body.append("agent_id", agentId); body.append("file", file);
