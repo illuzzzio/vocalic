@@ -23,6 +23,11 @@ type PendingVoiceAttempt = {
   context?: AudioContext;
   socket?: WebSocket;
 };
+type ActiveConversationRequest = {
+  controller: AbortController;
+  reader?: ReadableStreamDefaultReader<Uint8Array>;
+};
+type PcmAudioFrame = { audio: ArrayBuffer; rms: number };
 type RealtimeEvent = {
   type?: string;
   transcript?: string;
@@ -33,6 +38,8 @@ type RealtimeEvent = {
 
 const inputClass = "w-full rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm text-white outline-none placeholder:text-zinc-500 transition focus:border-white/50 focus:ring-2 focus:ring-white/10";
 const cardClass = "rounded-2xl border border-white/10 bg-black/60 shadow-[0_24px_70px_-38px_rgba(255,255,255,.2)] backdrop-blur-xl";
+const BARGE_IN_RMS_THRESHOLD = 0.045;
+const BARGE_IN_FRAME_COUNT = 2;
 
 function Loading() { return <LoaderCircle className="size-4 animate-spin" />; }
 function ErrorNote({ message }: { message: string | null }) { return message ? <p className="rounded-md border border-red-400/20 bg-red-400/10 px-3 py-2 text-sm text-red-200">{message}</p> : null; }
@@ -167,7 +174,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   const playbackSourcesRef = useRef(new Set<AudioBufferSourceNode>());
   const playbackScheduledUntilRef = useRef(0);
   const audioStreamCompleteRef = useRef(false);
-  const activeRequestRef = useRef<AbortController | null>(null);
+  const activeRequestRef = useRef<ActiveConversationRequest | null>(null);
   const requestIdRef = useRef(0);
 
   const appendMessage = (item: Message) => {
@@ -190,10 +197,23 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     setSpeaking(false);
   };
 
+  const cancelActiveRequest = () => {
+    const activeRequest = activeRequestRef.current;
+    activeRequestRef.current = null;
+    if (!activeRequest) return;
+    activeRequest.controller.abort();
+    if (activeRequest.reader) {
+      void activeRequest.reader.cancel().catch((error: unknown) => {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          console.error("Could not cancel the conversation stream cleanly.", error);
+        }
+      });
+    }
+  };
+
   const interruptResponse = () => {
     requestIdRef.current += 1;
-    activeRequestRef.current?.abort();
-    activeRequestRef.current = null;
+    cancelActiveRequest();
     stopSpeech();
     setWorking(false);
   };
@@ -201,8 +221,8 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   const handleQuestion = async (question: string) => {
     interruptResponse();
     const requestId = requestIdRef.current;
-    const controller = new AbortController();
-    activeRequestRef.current = controller;
+    const activeRequest: ActiveConversationRequest = { controller: new AbortController() };
+    activeRequestRef.current = activeRequest;
     const history = messagesRef.current.map(({ role, content }) => ({ role, content }));
     appendMessage({ role: "user", content: question });
     setWorking(true);
@@ -306,8 +326,17 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     };
 
     try {
-      const response = await api.conversationStream(agent.id, question, history, controller.signal);
+      const response = await api.conversationStream(agent.id, question, history, activeRequest.controller.signal);
       const reader = response.body!.getReader();
+      activeRequest.reader = reader;
+      if (activeRequest.controller.signal.aborted || requestId !== requestIdRef.current) {
+        void reader.cancel().catch((error: unknown) => {
+          if (!(error instanceof DOMException && error.name === "AbortError")) {
+            console.error("Could not cancel the conversation stream cleanly.", error);
+          }
+        });
+        return;
+      }
       const decoder = new TextDecoder();
       let buffer = "";
       while (requestId === requestIdRef.current) {
@@ -327,7 +356,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
         throw new Error("The conversation stream ended before it completed.");
       }
     } catch (err) {
-      if (!controller.signal.aborted && requestId === requestIdRef.current) onError(readError(err));
+      if (!activeRequest.controller.signal.aborted && requestId === requestIdRef.current) onError(readError(err));
     } finally {
       if (requestId === requestIdRef.current) {
         activeRequestRef.current = null;
@@ -363,7 +392,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
       pending.context = context;
       await context.resume();
       ensureCurrent();
-      await context.audioWorklet.addModule(`${import.meta.env.BASE_URL}pcm16-worklet.js`);
+      await context.audioWorklet.addModule(`${import.meta.env.BASE_URL}pcm16-worklet.js?v=2`);
       ensureCurrent();
       const { token } = await api.realtimeToken(agent.id, pending.controller.signal);
       ensureCurrent();
@@ -372,7 +401,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
       endpoint.searchParams.set("encoding", "pcm_s16le");
       endpoint.searchParams.set("speech_model", "assemblyai-stt-3-7-realtime-agent");
       endpoint.searchParams.set("min_turn_silence", "300");
-      endpoint.searchParams.set("max_turn_silence", "1200");
+      endpoint.searchParams.set("max_turn_silence", "800");
       endpoint.searchParams.set("token", token);
       const socket = new WebSocket(endpoint);
       pending.socket = socket;
@@ -392,7 +421,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
         if (payload.type === "Begin") {
           setVoiceStatus("Listening — speak naturally.");
         } else if (payload.type === "SpeechStarted") {
-          interruptResponse();
+          if (activeRequestRef.current || playbackSourcesRef.current.size > 0) interruptResponse();
           setVoiceStatus("Listening — speak naturally.");
         } else if (payload.type === "Turn") {
           const transcript = typeof payload.transcript === "string" ? payload.transcript.trim() : "";
@@ -459,10 +488,22 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
       const session: VoiceSession = { socket, stream, context, source, processor, mutedOutput, audioReleased: false };
       voiceSessionRef.current = session;
       pendingVoiceRef.current = null;
-      processor.port.onmessage = (audioEvent: MessageEvent<ArrayBuffer>) => {
-        if (voiceSessionRef.current === session && socket.readyState === WebSocket.OPEN) {
-          socket.send(audioEvent.data);
+      let consecutiveVoiceFrames = 0;
+      processor.port.onmessage = (audioEvent: MessageEvent<PcmAudioFrame>) => {
+        if (voiceSessionRef.current !== session) return;
+        const { audio, rms } = audioEvent.data;
+        const replyIsActive = activeRequestRef.current !== null || playbackSourcesRef.current.size > 0;
+        if (replyIsActive && rms >= BARGE_IN_RMS_THRESHOLD) {
+          consecutiveVoiceFrames += 1;
+          if (consecutiveVoiceFrames >= BARGE_IN_FRAME_COUNT) {
+            consecutiveVoiceFrames = 0;
+            interruptResponse();
+            setVoiceStatus("Listening — speak naturally.");
+          }
+        } else {
+          consecutiveVoiceFrames = 0;
         }
+        if (socket.readyState === WebSocket.OPEN) socket.send(audio);
       };
       setVoiceActive(true);
       setVoiceStatus("Listening — speak naturally.");
@@ -488,7 +529,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     }
   };
 
-  const stopVoice = () => {
+  const stopVoice = (finishCurrentTurn = true) => {
     voiceAttemptRef.current += 1;
     const pending = pendingVoiceRef.current;
     pendingVoiceRef.current = null;
@@ -508,13 +549,18 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     }
     releaseVoiceAudio(session);
     setVoiceActive(false);
-    setVoiceFinishing(true);
-    setVoiceStatus("Finishing your turn…");
+    setPartialTranscript("");
+    setVoiceFinishing(finishCurrentTurn);
+    setVoiceStatus(finishCurrentTurn ? "Finishing your turn…" : null);
     if (session.socket.readyState === WebSocket.OPEN) {
+      if (!finishCurrentTurn) {
+        session.socket.close();
+        return;
+      }
       session.socket.send(JSON.stringify({ type: "Terminate" }));
       window.setTimeout(() => {
         if (session.socket.readyState !== WebSocket.CLOSED) session.socket.close();
-      }, 2000);
+      }, 800);
     } else {
       session.socket.close();
     }
@@ -522,7 +568,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
 
   useEffect(() => () => {
     voiceAttemptRef.current += 1;
-    activeRequestRef.current?.abort();
+    cancelActiveRequest();
     pendingVoiceRef.current?.controller.abort();
     pendingVoiceRef.current?.stream?.getTracks().forEach((track) => track.stop());
     if (pendingVoiceRef.current?.context && pendingVoiceRef.current.context.state !== "closed") {
@@ -545,7 +591,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
     const question = message.trim();
     if (!question) return;
     setMessage("");
-    stopVoice();
+    stopVoice(false);
     interruptResponse();
     await handleQuestion(question);
   };
@@ -553,7 +599,7 @@ function TestPanel({ api, agent, onError }: { api: VocalicApi; agent: Agent; onE
   const microphoneUnavailable = !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode;
   const stopConversation = () => {
     interruptResponse();
-    stopVoice();
+    stopVoice(false);
   };
 
   return (
